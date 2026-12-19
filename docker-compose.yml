@@ -1,0 +1,10 @@
+services:
+  modbot:
+    build: .
+    container_name: discord-mod-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./bot/database:/app/bot/database
+      - ./bot/logs:/app/bot/logs

@@ -1,0 +1,228 @@
+"""Embed builders and interactive Discord UI views."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Callable, Optional, Sequence
+
+import discord
+
+from utils.converters import format_duration
+
+COLOR_SUCCESS = discord.Color.green()
+COLOR_ERROR = discord.Color.red()
+COLOR_WARNING = discord.Color.orange()
+COLOR_INFO = discord.Color.blurple()
+COLOR_MODLOG = discord.Color.dark_teal()
+
+
+def success_embed(title: str, description: str = "") -> discord.Embed:
+    return discord.Embed(
+        title=f"✅ {title}",
+        description=description,
+        color=COLOR_SUCCESS,
+        timestamp=datetime.now(timezone.utc),
+    )
+
+
+def error_embed(title: str, description: str = "") -> discord.Embed:
+    return discord.Embed(
+        title=f"❌ {title}",
+        description=description,
+        color=COLOR_ERROR,
+        timestamp=datetime.now(timezone.utc),
+    )
+
+
+def warning_embed(title: str, description: str = "") -> discord.Embed:
+    return discord.Embed(
+        title=f"⚠️ {title}",
+        description=description,
+        color=COLOR_WARNING,
+        timestamp=datetime.now(timezone.utc),
+    )
+
+
+def info_embed(title: str, description: str = "") -> discord.Embed:
+    return discord.Embed(
+        title=title,
+        description=description,
+        color=COLOR_INFO,
+        timestamp=datetime.now(timezone.utc),
+    )
+
+
+def case_embed(case: dict[str, Any]) -> discord.Embed:
+    """Build a standardized moderation case embed."""
+    action_label = str(case.get("action", "unknown")).replace("_", " ").upper()
+    case_num = case.get("guild_case_number", case.get("case_id", "?"))
+    status = str(case.get("status", "active")).upper()
+
+    embed = discord.Embed(
+        title=f"Case #{case_num} | {action_label}",
+        color=COLOR_MODLOG,
+        timestamp=datetime.now(timezone.utc),
+    )
+    embed.add_field(
+        name="Target",
+        value=f"{case.get('target_name')} (`{case.get('target_id')}`)",
+        inline=True,
+    )
+    embed.add_field(
+        name="Moderator",
+        value=f"{case.get('moderator_name')} (`{case.get('moderator_id')}`)",
+        inline=True,
+    )
+    embed.add_field(name="Status", value=status, inline=True)
+
+    duration = case.get("duration_seconds")
+    if duration is not None:
+        embed.add_field(name="Duration", value=format_duration(int(duration)), inline=True)
+
+    channel_id = case.get("channel_id")
+    if channel_id:
+        embed.add_field(name="Channel", value=f"<#{channel_id}> (`{channel_id}`)", inline=True)
+
+    embed.add_field(name="Reason", value=case.get("reason") or "No reason provided.", inline=False)
+    embed.set_footer(text=f"Recorded at {case.get('created_at', '')}")
+    return embed
+
+
+def dm_punishment_embed(
+    guild_name: str,
+    action: str,
+    reason: str,
+    moderator_name: str,
+    duration_seconds: Optional[int] = None,
+    case_number: Optional[int] = None,
+) -> discord.Embed:
+    """Build a member notification DM embed."""
+    embed = discord.Embed(
+        title=f"Moderation Notice — {guild_name}",
+        description=f"You have received a **{action.replace('_', ' ').title()}**.",
+        color=COLOR_WARNING,
+        timestamp=datetime.now(timezone.utc),
+    )
+    embed.add_field(name="Reason", value=reason, inline=False)
+    embed.add_field(name="Moderator", value=moderator_name, inline=True)
+    if duration_seconds is not None:
+        embed.add_field(name="Duration", value=format_duration(duration_seconds), inline=True)
+    if case_number is not None:
+        embed.set_footer(text=f"Case #{case_number}")
+    return embed
+
+
+class ConfirmationView(discord.ui.View):
+    """Interactive Confirm / Cancel view for dangerous moderation actions."""
+
+    def __init__(self, author_id: int, timeout: float = 45.0) -> None:
+        super().__init__(timeout=timeout)
+        self.author_id = author_id
+        self.confirmed: Optional[bool] = None
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Only the moderator who initiated this command can confirm or cancel.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    @discord.ui.button(label="Confirm", style=discord.ButtonStyle.danger, emoji="✅")
+    async def confirm_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button["ConfirmationView"]
+    ) -> None:
+        self.confirmed = True
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+        await interaction.response.defer()
+        self.stop()
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, emoji="✖️")
+    async def cancel_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button["ConfirmationView"]
+    ) -> None:
+        self.confirmed = False
+        for child in self.children:
+            if isinstance(child, discord.ui.Button):
+                child.disabled = True
+        await interaction.response.edit_message(
+            embed=warning_embed("Action Cancelled", "No changes were made."),
+            view=self,
+        )
+        self.stop()
+
+
+class PaginationView(discord.ui.View):
+    """Reusable button paginator for embeds built from item slices."""
+
+    def __init__(
+        self,
+        author_id: int,
+        items: Sequence[Any],
+        page_size: int,
+        embed_builder: Callable[[Sequence[Any], int, int], discord.Embed],
+        timeout: float = 120.0,
+    ) -> None:
+        super().__init__(timeout=timeout)
+        self.author_id = author_id
+        self.items = list(items)
+        self.page_size = max(1, page_size)
+        self.embed_builder = embed_builder
+        self.current_page = 0
+        self.total_pages = max(1, (len(self.items) + self.page_size - 1) // self.page_size)
+        self._sync_buttons()
+
+    def _sync_buttons(self) -> None:
+        self.first_btn.disabled = self.current_page == 0
+        self.prev_btn.disabled = self.current_page == 0
+        self.next_btn.disabled = self.current_page >= self.total_pages - 1
+        self.last_btn.disabled = self.current_page >= self.total_pages - 1
+
+    def build_current_embed(self) -> discord.Embed:
+        start = self.current_page * self.page_size
+        end = start + self.page_size
+        return self.embed_builder(self.items[start:end], self.current_page + 1, self.total_pages)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.author_id:
+            await interaction.response.send_message(
+                "Only the user who requested this list can navigate pages.",
+                ephemeral=True,
+            )
+            return False
+        return True
+
+    async def _update(self, interaction: discord.Interaction) -> None:
+        self._sync_buttons()
+        await interaction.response.edit_message(embed=self.build_current_embed(), view=self)
+
+    @discord.ui.button(label="⏮", style=discord.ButtonStyle.secondary)
+    async def first_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button["PaginationView"]
+    ) -> None:
+        self.current_page = 0
+        await self._update(interaction)
+
+    @discord.ui.button(label="◀", style=discord.ButtonStyle.primary)
+    async def prev_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button["PaginationView"]
+    ) -> None:
+        self.current_page = max(0, self.current_page - 1)
+        await self._update(interaction)
+
+    @discord.ui.button(label="▶", style=discord.ButtonStyle.primary)
+    async def next_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button["PaginationView"]
+    ) -> None:
+        self.current_page = min(self.total_pages - 1, self.current_page + 1)
+        await self._update(interaction)
+
+    @discord.ui.button(label="⏭", style=discord.ButtonStyle.secondary)
+    async def last_btn(
+        self, interaction: discord.Interaction, button: discord.ui.Button["PaginationView"]
+    ) -> None:
+        self.current_page = self.total_pages - 1
+        await self._update(interaction)
