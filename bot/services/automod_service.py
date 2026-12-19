@@ -1,7 +1,8 @@
-"""Automatic moderation detection engine."""
+"""Intelligent automatic moderation detection engine across 6 protection modules."""
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from collections import defaultdict, deque
@@ -23,30 +24,61 @@ _UNICODE_EMOJI_RE = re.compile(
 )
 _REPEATED_CHAR_RE = re.compile(r"(.)\1{2,}", re.DOTALL)
 
+# Abuse / Threat / Phishing heuristics
+_THREAT_RE = re.compile(
+    r"\b(?:kill yourself|kys|i will (?:kill|hurt|dox|swat) you|doxx?ing you|swat you)\b",
+    re.IGNORECASE,
+)
+_HARASSMENT_RE = re.compile(
+    r"\b(?:worthless|subhuman|go die|trash human|loser)\b",
+    re.IGNORECASE,
+)
+_PHISHING_KEYWORDS = ("nitro", "free-nitro", "steam-gift", "airdrop", "claim-reward", "verify-wallet")
+
 DEFAULT_SUSPICIOUS_TLDS = {".ru", ".tk", ".ml", ".ga", ".cf", ".gq", ".xyz", ".top", ".click"}
 DEFAULT_SHORTENERS = {"bit.ly", "tinyurl.com", "t.co", "rb.gy", "is.gd", "cutt.ly", "grabify.link", "iplogger.org"}
+
+SENSITIVITY_MULTIPLIER = {
+    "low": 1.35,      # Higher thresholds = fewer triggers
+    "medium": 1.0,    # Default balanced
+    "high": 0.7,      # Lower thresholds = stricter detection
+}
 
 
 @dataclass(frozen=True)
 class AutoModMatch:
-    """Represents a triggered AutoMod rule."""
+    """Represents a triggered AutoMod rule with scoring metadata."""
 
     rule_name: str
     details: str
+    category: str = "spam"
+    severity: str = "medium"
+    confidence: float = 0.9
+    evidence: str = ""
     delete_message: bool = True
+    incident_hash: str = ""
+
+
+def _make_hash(*parts: object) -> str:
+    raw = "|".join(str(p) for p in parts)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
 class AutoModService:
     """Stateful sliding-window and content-based AutoMod analyzer."""
 
     def __init__(self) -> None:
-        # (guild_id, user_id) -> deque of timestamps
         self._spam_buckets: dict[tuple[int, int], deque[float]] = defaultdict(deque)
         self._flood_buckets: dict[tuple[int, int], deque[float]] = defaultdict(deque)
-        # (guild_id, user_id) -> deque of (timestamp, normalized_content)
         self._recent_messages: dict[tuple[int, int], deque[tuple[float, str]]] = defaultdict(deque)
-        # guild_id -> deque of join timestamps
-        self._join_buckets: dict[int, deque[float]] = defaultdict(deque)
+        self._promo_links: dict[tuple[int, int], deque[tuple[float, str]]] = defaultdict(deque)
+        self._coordinated_spam: dict[int, deque[tuple[float, int, str]]] = defaultdict(deque)
+        self._join_buckets: dict[int, deque[tuple[float, bool, float]]] = defaultdict(deque)
+
+    @staticmethod
+    def _scaled(base: int, sensitivity: str, minimum: int = 2) -> int:
+        mult = SENSITIVITY_MULTIPLIER.get(sensitivity.lower(), 1.0)
+        return max(minimum, round(base * mult))
 
     def check_message_rules(
         self,
@@ -55,103 +87,49 @@ class AutoModService:
         content: str,
         mention_count: int,
         config: dict[str, Any],
+        role_mention_count: int = 0,
+        mention_everyone: bool = False,
+        blocked_words: Optional[list[str]] = None,
+        blocked_domains: Optional[list[str]] = None,
         now: Optional[float] = None,
     ) -> Optional[AutoModMatch]:
-        """Run all enabled message-level AutoMod checks and return the first match."""
+        """Run all enabled message-level AutoMod checks and return the highest-priority match."""
         if not config.get("enabled", 1):
             return None
 
         ts = now if now is not None else time.monotonic()
         key = (guild_id, user_id)
+        sensitivity = str(config.get("sensitivity", "medium")).lower()
+        evidence = content[:250] if content else ""
 
-        # 1. Anti-spam (rapid messages)
-        if config.get("anti_spam", 1):
-            window = int(config.get("spam_window_seconds", 5))
-            threshold = int(config.get("spam_threshold", 5))
-            bucket = self._spam_buckets[key]
-            bucket.append(ts)
-            while bucket and ts - bucket[0] > window:
-                bucket.popleft()
-            if len(bucket) >= threshold:
+        # E. Anti-Abuse: Threats & Harassment (check high-severity abuse first)
+        if config.get("anti_abuse", 1):
+            if _THREAT_RE.search(content):
                 return AutoModMatch(
-                    "anti_spam",
-                    f"Sent {len(bucket)} messages within {window}s.",
+                    rule_name="threat_detection",
+                    category="abuse",
+                    severity="critical",
+                    confidence=0.95,
+                    details="Detected threatening or self-harm encouragement language.",
+                    evidence=evidence,
+                    incident_hash=_make_hash(guild_id, user_id, "threat", content[:60]),
+                )
+            if _HARASSMENT_RE.search(content):
+                return AutoModMatch(
+                    rule_name="harassment_detection",
+                    category="abuse",
+                    severity="high",
+                    confidence=0.75,
+                    details="Detected potential harassment or abusive language.",
+                    evidence=evidence,
+                    incident_hash=_make_hash(guild_id, user_id, "harass", content[:60]),
                 )
 
-        # 2. Anti-flood (sustained message burst)
-        if config.get("anti_flood", 1):
-            window = int(config.get("flood_window_seconds", 10))
-            threshold = int(config.get("flood_threshold", 8))
-            bucket = self._flood_buckets[key]
-            bucket.append(ts)
-            while bucket and ts - bucket[0] > window:
-                bucket.popleft()
-            if len(bucket) >= threshold:
-                return AutoModMatch(
-                    "anti_flood",
-                    f"Flooded {len(bucket)} messages within {window}s.",
-                )
-
-        # 3. Duplicate message detection
-        normalized = " ".join(content.lower().split())
-        if config.get("duplicate_detection", 1) and len(normalized) >= 4:
-            recent = self._recent_messages[key]
-            recent.append((ts, normalized))
-            while recent and ts - recent[0][0] > 30:
-                recent.popleft()
-            dup_count = sum(1 for _, msg in recent if msg == normalized)
-            if dup_count >= 3:
-                return AutoModMatch(
-                    "duplicate_detection",
-                    "Repeated identical message multiple times.",
-                )
-
-        # 4. Mention spam
-        if config.get("mention_spam", 1):
-            limit = int(config.get("mention_limit", 5))
-            if mention_count >= limit:
-                return AutoModMatch(
-                    "mention_spam",
-                    f"Excessive mentions ({mention_count} >= {limit}).",
-                )
-
-        # 5. Mass emoji spam
-        if config.get("emoji_spam", 1):
-            limit = int(config.get("emoji_limit", 8))
-            emoji_count = len(_CUSTOM_EMOJI_RE.findall(content)) + len(
-                _UNICODE_EMOJI_RE.findall(content)
-            )
-            if emoji_count >= limit:
-                return AutoModMatch(
-                    "emoji_spam",
-                    f"Excessive emojis ({emoji_count} >= {limit}).",
-                )
-
-        # 6. Discord invite links
-        if config.get("invite_links", 1) and _INVITE_RE.search(content):
-            return AutoModMatch(
-                "invite_links",
-                "Unauthorized Discord invite link.",
-            )
-
-        # 7. Suspicious links
-        if config.get("suspicious_links", 1):
-            allowed = {d.lower().lstrip(".") for d in config.get("allowed_domains", [])}
-            for url in _URL_RE.findall(content):
-                host = (urlparse(url).hostname or "").lower()
-                if not host:
-                    continue
-                if any(host == a or host.endswith(f".{a}") for a in allowed):
-                    continue
-                if host in DEFAULT_SHORTENERS or any(host.endswith(tld) for tld in DEFAULT_SUSPICIOUS_TLDS):
-                    return AutoModMatch(
-                        "suspicious_links",
-                        f"Suspicious or shortened link detected (`{host}`).",
-                    )
-
-        # 8. Bad-word filtering
+        # E. Bad-word filtering (from config list + blocked_items table)
         if config.get("bad_words", 1):
-            words: list[str] = config.get("bad_words_list", [])
+            words = list(config.get("bad_words_list", []))
+            if blocked_words:
+                words.extend(blocked_words)
             if words:
                 lower_content = content.lower()
                 for word in words:
@@ -160,11 +138,200 @@ class AutoModService:
                         continue
                     if re.search(rf"\b{re.escape(w)}\b", lower_content):
                         return AutoModMatch(
-                            "bad_words",
-                            "Message contained a prohibited word.",
+                            rule_name="bad_words",
+                            category="abuse",
+                            severity="medium",
+                            confidence=0.98,
+                            details="Message contained a prohibited word or phrase.",
+                            evidence=evidence,
+                            incident_hash=_make_hash(guild_id, user_id, "bad_word", w),
                         )
 
-        # 9. Excessive capital letters
+        # C. Anti-Link: Discord invite links
+        if config.get("invite_links", 1) and _INVITE_RE.search(content):
+            return AutoModMatch(
+                rule_name="invite_links",
+                category="links",
+                severity="medium",
+                confidence=0.99,
+                details="Unauthorized Discord invite link.",
+                evidence=evidence,
+                incident_hash=_make_hash(guild_id, user_id, "invite"),
+            )
+
+        # C. Anti-Link: Phishing, malicious blocklist, shorteners, suspicious TLDs, repeated promo links
+        if config.get("suspicious_links", 1):
+            allowed = {d.lower().lstrip(".") for d in config.get("allowed_domains", [])}
+            blocked_dom_set = {d.lower().lstrip(".") for d in (blocked_domains or [])}
+            urls = _URL_RE.findall(content)
+            for url in urls:
+                host = (urlparse(url).hostname or "").lower()
+                if not host:
+                    continue
+                if any(host == a or host.endswith(f".{a}") for a in allowed):
+                    continue
+                if any(host == b or host.endswith(f".{b}") for b in blocked_dom_set):
+                    return AutoModMatch(
+                        rule_name="malicious_domain",
+                        category="links",
+                        severity="critical",
+                        confidence=0.99,
+                        details=f"Blocked malicious domain (`{host}`).",
+                        evidence=evidence,
+                        incident_hash=_make_hash(guild_id, user_id, "domain", host),
+                    )
+                if any(kw in url.lower() for kw in _PHISHING_KEYWORDS) and host not in allowed:
+                    return AutoModMatch(
+                        rule_name="phishing_link",
+                        category="links",
+                        severity="high",
+                        confidence=0.88,
+                        details=f"Potential phishing link pattern (`{host}`).",
+                        evidence=evidence,
+                        incident_hash=_make_hash(guild_id, user_id, "phishing", host),
+                    )
+                if host in DEFAULT_SHORTENERS or any(host.endswith(tld) for tld in DEFAULT_SUSPICIOUS_TLDS):
+                    return AutoModMatch(
+                        rule_name="suspicious_links",
+                        category="links",
+                        severity="medium",
+                        confidence=0.85,
+                        details=f"Suspicious or shortened link detected (`{host}`).",
+                        evidence=evidence,
+                        incident_hash=_make_hash(guild_id, user_id, "sus_link", host),
+                    )
+                # Repeated promotional links
+                promo_bucket = self._promo_links[key]
+                promo_bucket.append((ts, host))
+                while promo_bucket and ts - promo_bucket[0][0] > 120:
+                    promo_bucket.popleft()
+                if sum(1 for _, h in promo_bucket if h == host) >= 3:
+                    return AutoModMatch(
+                        rule_name="repeated_promo_links",
+                        category="links",
+                        severity="medium",
+                        confidence=0.90,
+                        details=f"Repeated promotional link (`{host}`).",
+                        evidence=evidence,
+                        incident_hash=_make_hash(guild_id, user_id, "promo", host),
+                    )
+
+        # D. Anti-Mention Spam
+        if config.get("mention_spam", 1):
+            if mention_everyone:
+                return AutoModMatch(
+                    rule_name="everyone_here_abuse",
+                    category="mentions",
+                    severity="high",
+                    confidence=0.95,
+                    details="Attempted @everyone / @here mass mention.",
+                    evidence=evidence,
+                    incident_hash=_make_hash(guild_id, user_id, "everyone"),
+                )
+            limit = self._scaled(int(config.get("mention_limit", 5)), sensitivity, minimum=3)
+            if mention_count >= limit or role_mention_count >= 3:
+                return AutoModMatch(
+                    rule_name="mention_spam",
+                    category="mentions",
+                    severity="high",
+                    confidence=0.95,
+                    details=f"Excessive mentions ({mention_count} total, {role_mention_count} roles).",
+                    evidence=evidence,
+                    incident_hash=_make_hash(guild_id, user_id, "mentions"),
+                )
+
+        # A. Anti-Spam (rapid consecutive messages)
+        if config.get("anti_spam", 1):
+            window = int(config.get("spam_window_seconds", 5))
+            threshold = self._scaled(int(config.get("spam_threshold", 5)), sensitivity, minimum=3)
+            bucket = self._spam_buckets[key]
+            bucket.append(ts)
+            while bucket and ts - bucket[0] > window:
+                bucket.popleft()
+            if len(bucket) >= threshold:
+                return AutoModMatch(
+                    rule_name="anti_spam",
+                    category="spam",
+                    severity="medium",
+                    confidence=0.92,
+                    details=f"Sent {len(bucket)} messages within {window}s.",
+                    evidence=evidence,
+                    incident_hash=_make_hash(guild_id, user_id, "spam", int(ts // window)),
+                )
+
+        # A. Anti-Flood (unusual message frequency over wider window)
+        if config.get("anti_flood", 1):
+            window = int(config.get("flood_window_seconds", 10))
+            threshold = self._scaled(int(config.get("flood_threshold", 8)), sensitivity, minimum=4)
+            bucket = self._flood_buckets[key]
+            bucket.append(ts)
+            while bucket and ts - bucket[0] > window:
+                bucket.popleft()
+            if len(bucket) >= threshold:
+                return AutoModMatch(
+                    rule_name="anti_flood",
+                    category="spam",
+                    severity="medium",
+                    confidence=0.90,
+                    details=f"Flooded {len(bucket)} messages within {window}s.",
+                    evidence=evidence,
+                    incident_hash=_make_hash(guild_id, user_id, "flood", int(ts // window)),
+                )
+
+        # A. Duplicate message detection + B. Coordinated spam across users
+        normalized = " ".join(content.lower().split())
+        if len(normalized) >= 6:
+            if config.get("duplicate_detection", 1):
+                recent = self._recent_messages[key]
+                recent.append((ts, normalized))
+                while recent and ts - recent[0][0] > 30:
+                    recent.popleft()
+                if sum(1 for _, msg in recent if msg == normalized) >= 3:
+                    return AutoModMatch(
+                        rule_name="duplicate_detection",
+                        category="spam",
+                        severity="medium",
+                        confidence=0.95,
+                        details="Repeated identical message multiple times.",
+                        evidence=evidence,
+                        incident_hash=_make_hash(guild_id, user_id, "dup", normalized[:40]),
+                    )
+
+            if config.get("raid_detection", 1):
+                coord = self._coordinated_spam[guild_id]
+                coord.append((ts, user_id, normalized))
+                while coord and ts - coord[0][0] > 20:
+                    coord.popleft()
+                distinct_users = {uid for _, uid, msg in coord if msg == normalized}
+                if len(distinct_users) >= 3:
+                    return AutoModMatch(
+                        rule_name="coordinated_spam",
+                        category="raid",
+                        severity="high",
+                        confidence=0.90,
+                        details=f"Coordinated identical message across {len(distinct_users)} users.",
+                        evidence=evidence,
+                        incident_hash=_make_hash(guild_id, "coord", normalized[:40]),
+                    )
+
+        # A. Mass emoji spam
+        if config.get("emoji_spam", 1):
+            limit = self._scaled(int(config.get("emoji_limit", 8)), sensitivity, minimum=4)
+            emoji_count = len(_CUSTOM_EMOJI_RE.findall(content)) + len(
+                _UNICODE_EMOJI_RE.findall(content)
+            )
+            if emoji_count >= limit:
+                return AutoModMatch(
+                    rule_name="emoji_spam",
+                    category="spam",
+                    severity="low",
+                    confidence=0.90,
+                    details=f"Excessive emojis ({emoji_count} >= {limit}).",
+                    evidence=evidence,
+                    incident_hash=_make_hash(guild_id, user_id, "emoji"),
+                )
+
+        # A. Excessive capital letters
         if config.get("excessive_caps", 1):
             min_len = int(config.get("caps_min_length", 10))
             max_pct = int(config.get("caps_percentage", 75))
@@ -174,18 +341,28 @@ class AutoModService:
                 pct = (upper_count * 100) / len(letters)
                 if pct >= max_pct:
                     return AutoModMatch(
-                        "excessive_caps",
-                        f"Excessive capital letters ({pct:.0f}%).",
+                        rule_name="excessive_caps",
+                        category="spam",
+                        severity="low",
+                        confidence=0.85,
+                        details=f"Excessive capital letters ({pct:.0f}%).",
+                        evidence=evidence,
+                        incident_hash=_make_hash(guild_id, user_id, "caps"),
                     )
 
-        # 10. Repeated characters
+        # A. Repeated characters
         if config.get("repeated_chars", 1):
-            limit = int(config.get("repeated_char_limit", 6))
+            limit = self._scaled(int(config.get("repeated_char_limit", 6)), sensitivity, minimum=4)
             for match in _REPEATED_CHAR_RE.finditer(content):
                 if len(match.group(0)) >= limit:
                     return AutoModMatch(
-                        "repeated_chars",
-                        f"Excessive repeated characters (`{match.group(0)[:10]}`).",
+                        rule_name="repeated_chars",
+                        category="spam",
+                        severity="low",
+                        confidence=0.88,
+                        details=f"Excessive repeated characters (`{match.group(0)[:10]}`).",
+                        evidence=evidence,
+                        incident_hash=_make_hash(guild_id, user_id, "repchar"),
                     )
 
         return None
@@ -195,16 +372,20 @@ class AutoModService:
         guild_id: int,
         account_created_at: datetime,
         config: dict[str, Any],
+        is_bot: bool = False,
+        display_name: str = "",
+        protected_names: Optional[list[str]] = None,
         now_dt: Optional[datetime] = None,
         now_mono: Optional[float] = None,
     ) -> list[AutoModMatch]:
-        """Evaluate new-account protection and raid detection on member join."""
+        """Evaluate new-account protection, impersonation, mass-bot join, and raid spikes."""
         if not config.get("enabled", 1):
             return []
 
         matches: list[AutoModMatch] = []
         current_dt = now_dt or datetime.now(timezone.utc)
         ts = now_mono if now_mono is not None else time.monotonic()
+        created_ts = account_created_at.timestamp()
 
         if config.get("new_account_protection", 1):
             min_hours = int(config.get("min_account_age_hours", 24))
@@ -212,24 +393,62 @@ class AutoModService:
             if age_hours < min_hours:
                 matches.append(
                     AutoModMatch(
-                        "new_account_protection",
-                        f"Account age is {age_hours:.1f}h (minimum required: {min_hours}h).",
+                        rule_name="new_account_protection",
+                        category="account",
+                        severity="medium",
+                        confidence=0.95,
+                        details=f"Account age is {age_hours:.1f}h (minimum required: {min_hours}h).",
                         delete_message=False,
                     )
                 )
 
-        if config.get("raid_detection", 1):
+        if config.get("impersonation_protection", 1) and display_name and protected_names:
+            lower_name = display_name.strip().lower()
+            for pname in protected_names:
+                p = pname.strip().lower()
+                if p and len(p) >= 3 and (lower_name == p or p in lower_name):
+                    matches.append(
+                        AutoModMatch(
+                            rule_name="impersonation_attempt",
+                            category="account",
+                            severity="high",
+                            confidence=0.80,
+                            details=f"Display name `{display_name}` resembles protected staff/bot name `{pname}`.",
+                            delete_message=False,
+                        )
+                    )
+                    break
+
+        if config.get("raid_detection", 1) or config.get("mass_bot_join", 1):
             window = int(config.get("raid_window_seconds", 15))
             threshold = int(config.get("raid_join_threshold", 6))
             bucket = self._join_buckets[guild_id]
-            bucket.append(ts)
-            while bucket and ts - bucket[0] > window:
+            bucket.append((ts, is_bot, created_ts))
+            while bucket and ts - bucket[0][0] > window:
                 bucket.popleft()
-            if len(bucket) >= threshold:
+
+            if config.get("mass_bot_join", 1):
+                bot_joins = sum(1 for _, b, _ in bucket if b)
+                if bot_joins >= 3:
+                    matches.append(
+                        AutoModMatch(
+                            rule_name="mass_bot_join",
+                            category="raid",
+                            severity="critical",
+                            confidence=0.96,
+                            details=f"Mass bot joining detected: {bot_joins} bots within {window}s.",
+                            delete_message=False,
+                        )
+                    )
+
+            if config.get("raid_detection", 1) and len(bucket) >= threshold:
                 matches.append(
                     AutoModMatch(
-                        "raid_detection",
-                        f"Possible raid: {len(bucket)} joins within {window}s.",
+                        rule_name="raid_detection",
+                        category="raid",
+                        severity="critical",
+                        confidence=0.94,
+                        details=f"Join spike detected: {len(bucket)} joins within {window}s.",
                         delete_message=False,
                     )
                 )
@@ -237,9 +456,14 @@ class AutoModService:
         return matches
 
     @staticmethod
-    def is_exempt(member: discord.Member, channel_id: int, config: dict[str, Any]) -> bool:
+    def is_exempt(
+        member: discord.Member,
+        channel_id: int,
+        config: dict[str, Any],
+        is_whitelisted_member: bool = False,
+    ) -> bool:
         """Check if a member or channel is exempt from AutoMod."""
-        if member.bot:
+        if member.bot or is_whitelisted_member:
             return True
         if member.id == member.guild.owner_id or member.guild_permissions.administrator:
             return True

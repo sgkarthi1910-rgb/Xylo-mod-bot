@@ -99,6 +99,36 @@ class ConfigurationCog(commands.Cog, name="Configuration"):
             embed=success_embed("AutoMod Channel Set", f"AutoMod logs will be sent to {channel.mention}.")
         )
 
+    @config_group.command(name="dedicated_log", description="Configure dedicated log channels (#warning-logs, #timeout-logs, #ban-logs, #raid-alerts, #security-alerts).")
+    @app_commands.describe(log_type="Type of log channel", channel="Target text channel")
+    @require_staff_level(StaffLevel.LEADER)
+    async def dedicated_log(
+        self,
+        interaction: discord.Interaction,
+        log_type: Literal[
+            "automod_logs",
+            "warning_logs",
+            "timeout_logs",
+            "ban_logs",
+            "raid_alerts",
+            "security_alerts",
+        ],
+        channel: discord.TextChannel,
+    ) -> None:
+        assert interaction.guild is not None
+        col_map = {
+            "automod_logs": "automod_log_channel_id",
+            "warning_logs": "warning_log_channel_id",
+            "timeout_logs": "timeout_log_channel_id",
+            "ban_logs": "ban_log_channel_id",
+            "raid_alerts": "raid_alert_channel_id",
+            "security_alerts": "security_alert_channel_id",
+        }
+        await self.bot.db.update_guild_config(interaction.guild.id, **{col_map[log_type]: channel.id})
+        await interaction.response.send_message(
+            embed=success_embed("Dedicated Log Channel Set", f"`{log_type}` mapped to {channel.mention}.")
+        )
+
     @config_group.command(name="mute_role", description="Set an optional Mute role for /mute and /tempmute.")
     @app_commands.describe(role="Role to assign when muting members")
     @require_staff_level(StaffLevel.LEADER)

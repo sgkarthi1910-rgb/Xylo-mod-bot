@@ -95,7 +95,7 @@ async def test_escalation_rule_selection_and_cog_loading(tmp_path: Path) -> None
         assert rule1["action"] == "warn"
         assert rule3["action"] == "timeout"
 
-        # Verify all 9 cogs load cleanly without syntax or import errors
+        # Verify all 10 cogs load cleanly without syntax or import errors
         cfg = BotConfig(
             discord_token="dummy",
             dev_guild_id=None,
@@ -109,5 +109,17 @@ async def test_escalation_rule_selection_and_cog_loading(tmp_path: Path) -> None
             await bot.load_extension(ext)
         assert len(bot.cogs) == len(COGS)
         await bot.close()
+
+        # Test intelligent scoring, decay, and duplicate incident prevention
+        assert pun_svc.is_duplicate_incident(1, 50, "hash_abc", ttl_seconds=10.0) is False
+        assert pun_svc.is_duplicate_incident(1, 50, "hash_abc", ttl_seconds=10.0) is True
+        score1, total1 = await db.update_member_score(1, 50, 2.0, decay_hours=24)
+        assert score1 == 2.0 and total1 == 1
+
+        # Test appeals & raid events
+        appeal = await db.create_appeal(1, 50, "False positive", case_id=1)
+        assert appeal["status"] == "pending"
+        await db.create_raid_event(1, 7, "2020-01-01T00:00:00+00:00", "Join spike")
+        assert len(await db.get_due_raid_lockdowns("2025-01-01T00:00:00+00:00")) == 1
     finally:
         await db.close()

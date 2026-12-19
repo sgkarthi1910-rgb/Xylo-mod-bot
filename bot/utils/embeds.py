@@ -83,7 +83,14 @@ def case_embed(case: dict[str, Any]) -> discord.Embed:
     if channel_id:
         embed.add_field(name="Channel", value=f"<#{channel_id}> (`{channel_id}`)", inline=True)
 
+    if case.get("severity"):
+        embed.add_field(name="Severity", value=str(case["severity"]).upper(), inline=True)
+    if case.get("confidence") is not None:
+        embed.add_field(name="Confidence", value=f"{float(case['confidence']) * 100:.0f}%", inline=True)
+
     embed.add_field(name="Reason", value=case.get("reason") or "No reason provided.", inline=False)
+    if case.get("evidence"):
+        embed.add_field(name="Evidence", value=str(case["evidence"])[:1000], inline=False)
     embed.set_footer(text=f"Recorded at {case.get('created_at', '')}")
     return embed
 

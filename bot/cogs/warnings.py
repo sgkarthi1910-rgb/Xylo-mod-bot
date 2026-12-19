@@ -120,6 +120,18 @@ class WarningsCog(commands.Cog, name="Warning Management"):
             )
         )
 
+    @app_commands.command(name="warnremove", description="Remove/revoke an active warning by its Warning ID.")
+    @app_commands.describe(warn_id="ID of the warning to remove", reason="Reason for removing")
+    @app_commands.checks.cooldown(1, 2.0)
+    @require_staff_level(StaffLevel.MODERATOR)
+    async def warnremove(
+        self,
+        interaction: discord.Interaction,
+        warn_id: int,
+        reason: Optional[str] = None,
+    ) -> None:
+        await self.unwarn.callback(self, interaction, warn_id, reason)
+
     @app_commands.command(name="warnings", description="View active warnings for a member.")
     @app_commands.describe(member="Member or user to inspect")
     @app_commands.checks.cooldown(1, 3.0)

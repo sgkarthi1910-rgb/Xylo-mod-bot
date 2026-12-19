@@ -35,6 +35,7 @@ COGS = [
     "cogs.logs",
     "cogs.information",
     "cogs.configuration",
+    "cogs.appeals",
 ]
 
 

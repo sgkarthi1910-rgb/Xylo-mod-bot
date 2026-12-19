@@ -1,4 +1,4 @@
-"""Moderation logging and member DM notification service."""
+"""Moderation logging across dedicated channels and member DM notifications."""
 
 from __future__ import annotations
 
@@ -14,10 +14,38 @@ logger = logging.getLogger("modbot.logging")
 
 
 class LoggingService:
-    """Handles persistent case creation, Discord log channel posting, and DM notifications."""
+    """Handles persistent case creation, multi-channel Discord logging, and DMs."""
 
     def __init__(self, db: Database) -> None:
         self.db = db
+
+    @staticmethod
+    def _select_log_channel_id(
+        guild_config: dict[str, Any], action: str, is_automod: bool
+    ) -> Optional[int]:
+        """Route an event to its dedicated log channel, falling back to mod_log_channel_id."""
+        act = action.lower()
+        if "raid" in act or "lockdown" in act:
+            return (
+                guild_config.get("raid_alert_channel_id")
+                or guild_config.get("security_alert_channel_id")
+                or guild_config.get("mod_log_channel_id")
+            )
+        if "security" in act or "impersonation" in act or "new_account" in act or "mass_bot" in act:
+            return (
+                guild_config.get("security_alert_channel_id")
+                or guild_config.get("automod_log_channel_id")
+                or guild_config.get("mod_log_channel_id")
+            )
+        if "ban" in act:
+            return guild_config.get("ban_log_channel_id") or guild_config.get("mod_log_channel_id")
+        if "timeout" in act or "mute" in act:
+            return guild_config.get("timeout_log_channel_id") or guild_config.get("mod_log_channel_id")
+        if "warn" in act:
+            return guild_config.get("warning_log_channel_id") or guild_config.get("mod_log_channel_id")
+        if is_automod or act.startswith("automod_"):
+            return guild_config.get("automod_log_channel_id") or guild_config.get("mod_log_channel_id")
+        return guild_config.get("mod_log_channel_id")
 
     async def log_action(
         self,
@@ -30,8 +58,12 @@ class LoggingService:
         channel: Optional[discord.abc.GuildChannel | discord.Thread] = None,
         status: str = "active",
         is_automod: bool = False,
+        severity: Optional[str] = None,
+        confidence: Optional[float] = None,
+        evidence: Optional[str] = None,
+        extra_fields: Optional[dict[str, str]] = None,
     ) -> dict[str, Any]:
-        """Record a moderation case in SQLite and dispatch it to the configured log channel."""
+        """Record a moderation case in SQLite and dispatch it to the appropriate log channel."""
         target_name = getattr(target, "display_name", None) or getattr(
             target, "name", f"User {target.id}"
         )
@@ -53,20 +85,23 @@ class LoggingService:
             duration_seconds=duration_seconds,
             channel_id=channel.id if channel else None,
             status=status,
+            severity=severity,
+            confidence=confidence,
+            evidence=evidence,
         )
 
         guild_config = await self.db.ensure_guild_config(guild.id)
-        log_channel_id = (
-            guild_config.get("automod_log_channel_id") or guild_config.get("mod_log_channel_id")
-            if is_automod
-            else guild_config.get("mod_log_channel_id")
-        )
+        log_channel_id = self._select_log_channel_id(guild_config, action, is_automod)
 
         if log_channel_id:
             log_channel = guild.get_channel(int(log_channel_id))
             if isinstance(log_channel, discord.TextChannel):
+                embed = case_embed(case)
+                if extra_fields:
+                    for name, val in extra_fields.items():
+                        embed.add_field(name=name, value=val, inline=True)
                 try:
-                    msg = await log_channel.send(embed=case_embed(case))
+                    msg = await log_channel.send(embed=embed)
                     await self.db.set_case_log_message(
                         guild.id, int(case["guild_case_number"]), msg.id
                     )
@@ -81,6 +116,24 @@ class LoggingService:
 
         return case
 
+    async def send_alert_embed(
+        self,
+        guild: discord.Guild,
+        channel_key: str,
+        embed: discord.Embed,
+    ) -> None:
+        """Send an alert embed to a specific configured channel (with mod-log fallback)."""
+        guild_config = await self.db.ensure_guild_config(guild.id)
+        channel_id = guild_config.get(channel_key) or guild_config.get("mod_log_channel_id")
+        if not channel_id:
+            return
+        channel = guild.get_channel(int(channel_id))
+        if isinstance(channel, discord.TextChannel):
+            try:
+                await channel.send(embed=embed)
+            except discord.HTTPException as exc:
+                logger.warning("Failed to send alert to %s: %s", channel_id, exc)
+
     async def update_case_log(
         self, guild: discord.Guild, case: dict[str, Any]
     ) -> None:
@@ -90,7 +143,9 @@ class LoggingService:
             return
 
         guild_config = await self.db.ensure_guild_config(guild.id)
-        channel_id = guild_config.get("mod_log_channel_id")
+        channel_id = self._select_log_channel_id(
+            guild_config, str(case.get("action", "")), str(case.get("action", "")).startswith("automod_")
+        )
         if not channel_id:
             return
 

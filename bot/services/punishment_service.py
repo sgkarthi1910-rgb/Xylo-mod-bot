@@ -1,9 +1,10 @@
-"""Automatic punishment escalation and temporary punishment expiration."""
+"""Intelligent violation scoring, escalation, and punishment/lockdown expiration."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -11,30 +12,55 @@ import discord
 
 from database import Database
 from services.logging_service import LoggingService
-from utils.converters import MAX_TIMEOUT_SECONDS, format_duration
+from utils.converters import MAX_TIMEOUT_SECONDS
+from utils.embeds import info_embed, warning_embed
 
 logger = logging.getLogger("modbot.punishment")
 
+SEVERITY_WEIGHTS: dict[str, float] = {
+    "low": 0.5,
+    "medium": 1.0,
+    "high": 2.0,
+    "critical": 3.0,
+}
+
 
 class PunishmentService:
-    """Evaluates escalation rules and expires temporary punishments."""
+    """Evaluates violation scores, prevents duplicate incidents, and expires punishments."""
 
     def __init__(self, db: Database, logging_service: LoggingService) -> None:
         self.db = db
         self.logging_service = logging_service
         self._in_flight: set[tuple[int, int]] = set()
+        self._recent_incidents: dict[tuple[int, int, str], float] = {}
         self._lock = asyncio.Lock()
 
     async def select_rule(
         self, guild_id: int, violation_count: int
     ) -> dict[str, Any]:
-        """Select the highest matching escalation rule for a violation count."""
+        """Select the highest matching escalation rule for a violation count/score."""
         rules = await self.db.ensure_escalation_rules(guild_id)
         selected = rules[0] if rules else {"action": "warn", "duration_seconds": None}
         for rule in rules:
             if violation_count >= int(rule["violation_count"]):
                 selected = rule
         return selected
+
+    def is_duplicate_incident(
+        self, guild_id: int, user_id: int, incident_hash: str, ttl_seconds: float = 15.0
+    ) -> bool:
+        """Prevent issuing duplicate warnings/punishments for the same incident."""
+        now = time.monotonic()
+        # Prune expired entries
+        expired = [k for k, ts in self._recent_incidents.items() if now - ts > ttl_seconds]
+        for k in expired:
+            self._recent_incidents.pop(k, None)
+
+        key = (guild_id, user_id, incident_hash)
+        if key in self._recent_incidents:
+            return True
+        self._recent_incidents[key] = now
+        return False
 
     async def apply_automod_escalation(
         self,
@@ -43,9 +69,36 @@ class PunishmentService:
         bot_user: discord.ClientUser,
         rule_name: str,
         details: str,
+        category: str = "spam",
+        severity: str = "medium",
+        confidence: float = 1.0,
+        evidence: Optional[str] = None,
+        incident_hash: Optional[str] = None,
         channel: Optional[discord.abc.GuildChannel | discord.Thread] = None,
     ) -> Optional[dict[str, Any]]:
-        """Record an AutoMod violation and apply the configured escalation punishment."""
+        """Score violation, check confidence & duplicates, and apply escalation."""
+        if incident_hash and self.is_duplicate_incident(guild.id, member.id, incident_hash):
+            return None
+
+        automod_cfg = await self.db.ensure_automod_config(guild.id)
+        min_confidence = float(automod_cfg.get("confidence_threshold", 0.65))
+
+        # Safeguard: do not punish uncertain detections; log a security/automod alert only
+        if confidence < min_confidence:
+            return await self.logging_service.log_action(
+                guild=guild,
+                moderator=bot_user,
+                target=member,
+                action="automod_review",
+                reason=f"[Low-Confidence {rule_name}] {details}",
+                channel=channel,
+                status="review",
+                is_automod=True,
+                severity=severity,
+                confidence=confidence,
+                evidence=evidence,
+            )
+
         key = (guild.id, member.id)
         async with self._lock:
             if key in self._in_flight:
@@ -53,25 +106,47 @@ class PunishmentService:
             self._in_flight.add(key)
 
         try:
-            violation_count = await self.db.record_automod_violation(
-                guild.id, member.id, rule_name, details=details
+            score_delta = SEVERITY_WEIGHTS.get(severity, 1.0)
+            decay_hours = int(automod_cfg.get("violation_decay_hours", 24))
+            new_score, _ = await self.db.update_member_score(
+                guild.id, member.id, score_delta, decay_hours=decay_hours
             )
-            rule = await self.select_rule(guild.id, violation_count)
+
+            await self.db.record_automod_violation(
+                guild_id=guild.id,
+                user_id=member.id,
+                rule_name=rule_name,
+                category=category,
+                severity=severity,
+                confidence=confidence,
+                score_delta=score_delta,
+                details=details,
+                evidence=evidence,
+                incident_hash=incident_hash,
+            )
+
+            effective_level = max(1, round(new_score))
+            rule = await self.select_rule(guild.id, effective_level)
             action = str(rule["action"]).lower()
             duration = rule.get("duration_seconds")
 
             guild_config = await self.db.ensure_guild_config(guild.id)
 
-            # Safeguard: never automatically issue irreversible or severe removals
-            # unless explicitly enabled by an administrator.
+            # Safeguard: never automatically kick or ban unless explicitly enabled
             if action == "ban" and not guild_config.get("allow_auto_ban", 0):
                 action = "timeout"
-                duration = 86400
+                duration = 7200
             elif action == "kick" and not guild_config.get("allow_auto_kick", 0):
                 action = "timeout"
-                duration = 43200
+                duration = 7200
 
-            reason = f"[AutoMod: {rule_name}] {details} (Violation #{violation_count})"
+            active_warns = await self.db.get_warnings(guild.id, member.id, active_only=True)
+            warn_count = len(active_warns) + (1 if action == "warn" else 0)
+            extra = {
+                "Violation Score": f"{new_score:.1f}",
+                "Warning Count": str(warn_count),
+            }
+            reason = f"[AutoMod: {rule_name}] {details} (Score: {new_score:.1f})"
 
             if action == "warn":
                 case = await self.logging_service.log_action(
@@ -82,6 +157,10 @@ class PunishmentService:
                     reason=reason,
                     channel=channel,
                     is_automod=True,
+                    severity=severity,
+                    confidence=confidence,
+                    evidence=evidence,
+                    extra_fields=extra,
                 )
                 await self.db.add_warning(
                     guild_id=guild.id,
@@ -92,12 +171,17 @@ class PunishmentService:
                     case_id=int(case["guild_case_number"]),
                 )
                 await self.logging_service.notify_member(
-                    guild, member, "automod_warn", reason, str(bot_user), case_number=int(case["guild_case_number"])
+                    guild,
+                    member,
+                    "automod_warn",
+                    reason,
+                    str(bot_user),
+                    case_number=int(case["guild_case_number"]),
                 )
                 return case
 
             if action == "timeout":
-                secs = min(int(duration or 600), MAX_TIMEOUT_SECONDS)
+                secs = min(int(duration or 300), MAX_TIMEOUT_SECONDS)
                 until = datetime.now(timezone.utc) + timedelta(seconds=secs)
                 try:
                     await member.timeout(until, reason=reason)
@@ -114,6 +198,10 @@ class PunishmentService:
                     duration_seconds=secs,
                     channel=channel,
                     is_automod=True,
+                    severity=severity,
+                    confidence=confidence,
+                    evidence=evidence,
+                    extra_fields=extra,
                 )
                 await self.logging_service.notify_member(
                     guild,
@@ -144,6 +232,10 @@ class PunishmentService:
                     channel=channel,
                     status="executed",
                     is_automod=True,
+                    severity=severity,
+                    confidence=confidence,
+                    evidence=evidence,
+                    extra_fields=extra,
                 )
 
             if action == "ban":
@@ -151,7 +243,7 @@ class PunishmentService:
                     guild, member, "automod_ban", reason, str(bot_user)
                 )
                 try:
-                    await guild.ban(member, reason=reason, delete_message_days=1)
+                    await guild.ban(member, reason=reason, delete_message_seconds=86400)
                 except discord.HTTPException as exc:
                     logger.warning("AutoMod ban failed for %s: %s", member.id, exc)
                     return None
@@ -164,6 +256,10 @@ class PunishmentService:
                     channel=channel,
                     status="active",
                     is_automod=True,
+                    severity=severity,
+                    confidence=confidence,
+                    evidence=evidence,
+                    extra_fields=extra,
                 )
 
             return None
@@ -172,7 +268,7 @@ class PunishmentService:
                 self._in_flight.discard(key)
 
     async def process_expired_punishments(self, bot: discord.Client) -> int:
-        """Expire due temporary bans and temporary mutes."""
+        """Expire due temporary bans, temporary mutes, and automatic raid lockdowns."""
         due = await self.db.get_due_punishments()
         processed = 0
 
@@ -230,4 +326,52 @@ class PunishmentService:
             await self.db.deactivate_punishment(punishment_id)
             processed += 1
 
+        # Expire automatic raid lockdowns
+        due_raids = await self.db.get_due_raid_lockdowns()
+        for raid in due_raids:
+            guild_id = int(raid["guild_id"])
+            guild = bot.get_guild(guild_id)
+            await self.db.resolve_raid_event(guild_id, resolved_by=bot.user.id if bot.user else None)
+            if guild is not None:
+                await self.lift_guild_lockdown(guild, "Automatic raid lockdown duration expired.")
+                await self.logging_service.send_alert_embed(
+                    guild,
+                    "raid_alert_channel_id",
+                    info_embed(
+                        "Raid Lockdown Lifted",
+                        "Automatic raid lockdown has expired and server channels were restored.",
+                    ),
+                )
+            processed += 1
+
         return processed
+
+    @staticmethod
+    async def apply_guild_lockdown(guild: discord.Guild, reason: str) -> int:
+        """Temporarily restrict @everyone send_messages on text channels during a raid."""
+        locked = 0
+        for channel in guild.text_channels:
+            try:
+                overwrite = channel.overwrites_for(guild.default_role)
+                if overwrite.send_messages is not False:
+                    overwrite.send_messages = False
+                    await channel.set_permissions(guild.default_role, overwrite=overwrite, reason=reason)
+                    locked += 1
+            except discord.HTTPException:
+                continue
+        return locked
+
+    @staticmethod
+    async def lift_guild_lockdown(guild: discord.Guild, reason: str) -> int:
+        """Restore @everyone send_messages overwrite on text channels after a raid."""
+        unlocked = 0
+        for channel in guild.text_channels:
+            try:
+                overwrite = channel.overwrites_for(guild.default_role)
+                if overwrite.send_messages is False:
+                    overwrite.send_messages = None
+                    await channel.set_permissions(guild.default_role, overwrite=overwrite, reason=reason)
+                    unlocked += 1
+            except discord.HTTPException:
+                continue
+        return unlocked

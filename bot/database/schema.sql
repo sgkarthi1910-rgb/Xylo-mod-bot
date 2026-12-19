@@ -5,6 +5,11 @@ CREATE TABLE IF NOT EXISTS guild_configs (
     guild_id INTEGER PRIMARY KEY,
     mod_log_channel_id INTEGER,
     automod_log_channel_id INTEGER,
+    warning_log_channel_id INTEGER,
+    timeout_log_channel_id INTEGER,
+    ban_log_channel_id INTEGER,
+    raid_alert_channel_id INTEGER,
+    security_alert_channel_id INTEGER,
     mute_role_id INTEGER,
     leader_role_id INTEGER,
     head_mod_role_id INTEGER,
@@ -17,6 +22,68 @@ CREATE TABLE IF NOT EXISTS guild_configs (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS members (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    violation_score REAL NOT NULL DEFAULT 0.0,
+    total_violations INTEGER NOT NULL DEFAULT 0,
+    last_violation_at TEXT,
+    last_nickname TEXT,
+    is_whitelisted INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS automod_whitelist (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id INTEGER NOT NULL,
+    added_by INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(guild_id, entity_type, entity_id)
+);
+
+CREATE TABLE IF NOT EXISTS blocked_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    item_type TEXT NOT NULL,
+    value TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'medium',
+    added_by INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(guild_id, item_type, value)
+);
+
+CREATE TABLE IF NOT EXISTS raid_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    triggered_at TEXT NOT NULL,
+    join_count INTEGER NOT NULL,
+    lockdown_active INTEGER NOT NULL DEFAULT 1,
+    lockdown_until TEXT,
+    resolved_at TEXT,
+    resolved_by INTEGER,
+    details TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_raid_events_guild ON raid_events (guild_id, lockdown_active);
+
+CREATE TABLE IF NOT EXISTS appeals (
+    appeal_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    case_id INTEGER,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    reviewed_by INTEGER,
+    review_note TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_appeals_guild_status ON appeals (guild_id, status);
 
 CREATE TABLE IF NOT EXISTS moderation_cases (
     case_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -32,6 +99,9 @@ CREATE TABLE IF NOT EXISTS moderation_cases (
     channel_id INTEGER,
     status TEXT NOT NULL DEFAULT 'active',
     log_message_id INTEGER,
+    severity TEXT,
+    confidence REAL,
+    evidence TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     UNIQUE(guild_id, guild_case_number)
@@ -73,6 +143,7 @@ CREATE INDEX IF NOT EXISTS idx_active_punishments_user ON active_punishments (gu
 CREATE TABLE IF NOT EXISTS automod_configs (
     guild_id INTEGER PRIMARY KEY,
     enabled INTEGER NOT NULL DEFAULT 1,
+    sensitivity TEXT NOT NULL DEFAULT 'medium',
     anti_spam INTEGER NOT NULL DEFAULT 1,
     anti_flood INTEGER NOT NULL DEFAULT 1,
     duplicate_detection INTEGER NOT NULL DEFAULT 1,
@@ -81,10 +152,13 @@ CREATE TABLE IF NOT EXISTS automod_configs (
     suspicious_links INTEGER NOT NULL DEFAULT 1,
     invite_links INTEGER NOT NULL DEFAULT 1,
     bad_words INTEGER NOT NULL DEFAULT 1,
+    anti_abuse INTEGER NOT NULL DEFAULT 1,
     excessive_caps INTEGER NOT NULL DEFAULT 1,
     repeated_chars INTEGER NOT NULL DEFAULT 1,
     new_account_protection INTEGER NOT NULL DEFAULT 1,
+    impersonation_protection INTEGER NOT NULL DEFAULT 1,
     raid_detection INTEGER NOT NULL DEFAULT 1,
+    mass_bot_join INTEGER NOT NULL DEFAULT 1,
     auto_escalation INTEGER NOT NULL DEFAULT 1,
     spam_threshold INTEGER NOT NULL DEFAULT 5,
     spam_window_seconds INTEGER NOT NULL DEFAULT 5,
@@ -98,6 +172,9 @@ CREATE TABLE IF NOT EXISTS automod_configs (
     min_account_age_hours INTEGER NOT NULL DEFAULT 24,
     raid_join_threshold INTEGER NOT NULL DEFAULT 6,
     raid_window_seconds INTEGER NOT NULL DEFAULT 15,
+    lockdown_duration_seconds INTEGER NOT NULL DEFAULT 600,
+    violation_decay_hours INTEGER NOT NULL DEFAULT 24,
+    confidence_threshold REAL NOT NULL DEFAULT 0.65,
     bad_words_list TEXT NOT NULL DEFAULT '[]',
     allowed_domains TEXT NOT NULL DEFAULT '[]',
     ignored_channels TEXT NOT NULL DEFAULT '[]',
@@ -117,9 +194,14 @@ CREATE TABLE IF NOT EXISTS automod_violations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     guild_id INTEGER NOT NULL,
     user_id INTEGER NOT NULL,
+    category TEXT NOT NULL DEFAULT 'spam',
     rule_name TEXT NOT NULL,
-    severity INTEGER NOT NULL DEFAULT 1,
+    severity TEXT NOT NULL DEFAULT 'medium',
+    confidence REAL NOT NULL DEFAULT 1.0,
+    score_delta REAL NOT NULL DEFAULT 1.0,
     details TEXT,
+    evidence TEXT,
+    incident_hash TEXT,
     created_at TEXT NOT NULL
 );
 

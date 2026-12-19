@@ -149,6 +149,87 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         view = PaginationView(interaction.user.id, cases, page_size=5, embed_builder=build_page)
         await interaction.followup.send(embed=view.build_current_embed(), view=view)
 
+    @app_commands.command(name="modhistory", description="View moderation history for a member.")
+    @app_commands.describe(user="Member or user to inspect")
+    @app_commands.checks.cooldown(1, 3.0)
+    @require_staff_level(StaffLevel.TRIAL_MODERATOR)
+    async def modhistory(self, interaction: discord.Interaction, user: discord.User) -> None:
+        await self.history.callback(self, interaction, user)
+
+    @app_commands.command(name="modstats", description="View server-wide moderation and AutoMod statistics.")
+    @app_commands.checks.cooldown(1, 5.0)
+    @require_staff_level(StaffLevel.TRIAL_MODERATOR)
+    async def modstats(self, interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        await interaction.response.defer()
+        stats = await self.bot.db.get_guild_stats(interaction.guild.id)
+
+        embed = info_embed(f"Moderation Statistics — {interaction.guild.name}")
+        embed.add_field(name="Total Cases", value=str(stats["total_cases"]), inline=True)
+        embed.add_field(name="Active Warnings", value=str(stats["active_warnings"]), inline=True)
+        embed.add_field(
+            name="AutoMod Violations",
+            value=str(stats["total_automod_violations"]),
+            inline=True,
+        )
+        embed.add_field(name="Raid Events", value=str(stats["raid_events"]), inline=True)
+
+        if stats["by_action"]:
+            breakdown = "\n".join(
+                f"`{row['action']}`: **{row['cnt']}**" for row in stats["by_action"]
+            )
+            embed.add_field(name="Top Actions", value=breakdown, inline=False)
+
+        await interaction.followup.send(embed=embed)
+
+    @app_commands.command(name="help", description="List all moderation, AutoMod, warning, and configuration commands.")
+    @app_commands.checks.cooldown(1, 3.0)
+    async def help_command(self, interaction: discord.Interaction) -> None:
+        embed = info_embed(
+            "Xylo Moderation Bot — Help",
+            "Complete list of slash commands organized by category.",
+        )
+        embed.add_field(
+            name="🔨 Ban & Kick",
+            value="`/ban`, `/unban`, `/tempban`, `/softban`, `/massban`, `/banlist`, `/baninfo`, `/kick`, `/masskick`",
+            inline=False,
+        )
+        embed.add_field(
+            name="⏳ Timeout & Mute",
+            value="`/timeout`, `/untimeout`, `/tempmute`, `/mute`, `/unmute`",
+            inline=False,
+        )
+        embed.add_field(
+            name="⚠️ Warnings & Appeals",
+            value="`/warn`, `/unwarn`, `/warnremove`, `/warnings`, `/clearwarns`, `/editwarn`, `/warnhistory`, `/appeal`, `/review`, `/dismiss`",
+            inline=False,
+        )
+        embed.add_field(
+            name="🧹 Messages & Channels",
+            value="`/purge`, `/clear`, `/slowmode`, `/lock`, `/unlock`, `/hide`, `/unhide`, `/nuke`",
+            inline=False,
+        )
+        embed.add_field(
+            name="🛡️ AutoMod & Raid Protection",
+            value=(
+                "`/automod enable`, `/automod disable`, `/automod status`, `/automod settings`, "
+                "`/automod toggle`, `/automod sensitivity`, `/automod whitelist`, `/automod blacklist`, "
+                "`/automod allow_domain`, `/automod ignore_channel`, `/automod ignore_role`, "
+                "`/automod threshold`, `/automod test`, `/lockdown`, `/unlockdown`, `/raidstatus`"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="📊 Info & Configuration",
+            value=(
+                "`/userinfo`, `/serverinfo`, `/modlogs`, `/modhistory`, `/modstats`, `/case`, `/reason`, "
+                "`/history`, `/avatar`, `/snipe`, `/editsnipe`, `/dashboard`, `/config view`, "
+                "`/config log_channel`, `/config dedicated_log`, `/config staff_role`, `/config escalation`"
+            ),
+            inline=False,
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
     @app_commands.command(name="case", description="Inspect a specific moderation case by Case ID.")
     @app_commands.describe(case_id="Server case number")
     @app_commands.checks.cooldown(1, 2.0)
@@ -212,6 +293,87 @@ class InformationCog(commands.Cog, name="Moderation Information"):
 
         view = PaginationView(interaction.user.id, cases, page_size=5, embed_builder=build_page)
         await interaction.followup.send(embed=view.build_current_embed(), view=view)
+
+    @app_commands.command(name="modhistory", description="View moderation history for a member.")
+    @app_commands.describe(user="Member or user to inspect")
+    @app_commands.checks.cooldown(1, 3.0)
+    @require_staff_level(StaffLevel.TRIAL_MODERATOR)
+    async def modhistory(self, interaction: discord.Interaction, user: discord.User) -> None:
+        await self.history.callback(self, interaction, user)
+
+    @app_commands.command(name="modstats", description="View server-wide moderation and AutoMod statistics.")
+    @app_commands.checks.cooldown(1, 5.0)
+    @require_staff_level(StaffLevel.TRIAL_MODERATOR)
+    async def modstats(self, interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        await interaction.response.defer()
+        stats = await self.bot.db.get_guild_stats(interaction.guild.id)
+
+        embed = info_embed(f"Moderation Statistics — {interaction.guild.name}")
+        embed.add_field(name="Total Cases", value=str(stats["total_cases"]), inline=True)
+        embed.add_field(name="Active Warnings", value=str(stats["active_warnings"]), inline=True)
+        embed.add_field(
+            name="AutoMod Violations",
+            value=str(stats["total_automod_violations"]),
+            inline=True,
+        )
+        embed.add_field(name="Raid Events", value=str(stats["raid_events"]), inline=True)
+
+        if stats["by_action"]:
+            breakdown = "\n".join(
+                f"`{row['action']}`: **{row['cnt']}**" for row in stats["by_action"]
+            )
+            embed.add_field(name="Top Actions", value=breakdown, inline=False)
+
+        await interaction.followup.send(embed=embed)
+
+    @app_commands.command(name="help", description="List all moderation, AutoMod, warning, and configuration commands.")
+    @app_commands.checks.cooldown(1, 3.0)
+    async def help_command(self, interaction: discord.Interaction) -> None:
+        embed = info_embed(
+            "Xylo Moderation Bot — Help",
+            "Complete list of slash commands organized by category.",
+        )
+        embed.add_field(
+            name="🔨 Ban & Kick",
+            value="`/ban`, `/unban`, `/tempban`, `/softban`, `/massban`, `/banlist`, `/baninfo`, `/kick`, `/masskick`",
+            inline=False,
+        )
+        embed.add_field(
+            name="⏳ Timeout & Mute",
+            value="`/timeout`, `/untimeout`, `/tempmute`, `/mute`, `/unmute`",
+            inline=False,
+        )
+        embed.add_field(
+            name="⚠️ Warnings & Appeals",
+            value="`/warn`, `/unwarn`, `/warnremove`, `/warnings`, `/clearwarns`, `/editwarn`, `/warnhistory`, `/appeal`, `/review`, `/dismiss`",
+            inline=False,
+        )
+        embed.add_field(
+            name="🧹 Messages & Channels",
+            value="`/purge`, `/clear`, `/slowmode`, `/lock`, `/unlock`, `/hide`, `/unhide`, `/nuke`",
+            inline=False,
+        )
+        embed.add_field(
+            name="🛡️ AutoMod & Raid Protection",
+            value=(
+                "`/automod enable`, `/automod disable`, `/automod status`, `/automod settings`, "
+                "`/automod toggle`, `/automod sensitivity`, `/automod whitelist`, `/automod blacklist`, "
+                "`/automod allow_domain`, `/automod ignore_channel`, `/automod ignore_role`, "
+                "`/automod threshold`, `/automod test`, `/lockdown`, `/unlockdown`, `/raidstatus`"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="📊 Info & Configuration",
+            value=(
+                "`/userinfo`, `/serverinfo`, `/modlogs`, `/modhistory`, `/modstats`, `/case`, `/reason`, "
+                "`/history`, `/avatar`, `/snipe`, `/editsnipe`, `/dashboard`, `/config view`, "
+                "`/config log_channel`, `/config dedicated_log`, `/config staff_role`, `/config escalation`"
+            ),
+            inline=False,
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(name="avatar", description="Display a user's avatar in full size.")
     @app_commands.describe(user="User to inspect (defaults to you)")

@@ -13,12 +13,12 @@ import aiosqlite
 SCHEMA_PATH = Path(__file__).resolve().parent / "database" / "schema.sql"
 
 DEFAULT_ESCALATION_RULES: list[tuple[int, str, Optional[int]]] = [
-    (1, "warn", None),
-    (2, "timeout", 600),       # 10 minutes
-    (3, "timeout", 3600),      # 1 hour
-    (4, "timeout", 86400),     # 24 hours
-    (5, "kick", None),
-    (6, "ban", None),
+    (1, "warn", None),         # 1st violation: Automatic warning
+    (2, "warn", None),         # 2nd violation: Second warning
+    (3, "timeout", 300),       # 3rd violation: 5-minute timeout
+    (4, "timeout", 1800),      # 4th violation: 30-minute timeout
+    (5, "timeout", 7200),      # 5th violation: 2-hour timeout
+    (6, "kick", None),         # 6th+: Staff review / kick or ban (guarded)
 ]
 
 
@@ -28,7 +28,7 @@ def utc_now_iso() -> str:
 
 
 class Database:
-    """Async SQLite wrapper with parameterized queries and connection management."""
+    """Async SQLite wrapper with parameterized queries, migrations, and locking."""
 
     def __init__(self, db_path: Path | str) -> None:
         self.db_path = Path(db_path)
@@ -36,13 +36,55 @@ class Database:
         self._lock = asyncio.Lock()
 
     async def connect(self) -> None:
-        """Open connection and initialize schema."""
+        """Open connection, initialize schema, and apply non-destructive migrations."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = await aiosqlite.connect(self.db_path)
         self._conn.row_factory = aiosqlite.Row
         schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
         await self._conn.executescript(schema_sql)
+        await self._migrate_existing_tables()
         await self._conn.commit()
+
+    async def _migrate_existing_tables(self) -> None:
+        """Add any new columns to pre-existing SQLite tables safely."""
+        migrations: dict[str, list[tuple[str, str]]] = {
+            "guild_configs": [
+                ("warning_log_channel_id", "INTEGER"),
+                ("timeout_log_channel_id", "INTEGER"),
+                ("ban_log_channel_id", "INTEGER"),
+                ("raid_alert_channel_id", "INTEGER"),
+                ("security_alert_channel_id", "INTEGER"),
+            ],
+            "moderation_cases": [
+                ("severity", "TEXT"),
+                ("confidence", "REAL"),
+                ("evidence", "TEXT"),
+            ],
+            "automod_configs": [
+                ("sensitivity", "TEXT NOT NULL DEFAULT 'medium'"),
+                ("anti_abuse", "INTEGER NOT NULL DEFAULT 1"),
+                ("impersonation_protection", "INTEGER NOT NULL DEFAULT 1"),
+                ("mass_bot_join", "INTEGER NOT NULL DEFAULT 1"),
+                ("lockdown_duration_seconds", "INTEGER NOT NULL DEFAULT 600"),
+                ("violation_decay_hours", "INTEGER NOT NULL DEFAULT 24"),
+                ("confidence_threshold", "REAL NOT NULL DEFAULT 0.65"),
+            ],
+            "automod_violations": [
+                ("category", "TEXT NOT NULL DEFAULT 'spam'"),
+                ("confidence", "REAL NOT NULL DEFAULT 1.0"),
+                ("score_delta", "REAL NOT NULL DEFAULT 1.0"),
+                ("evidence", "TEXT"),
+                ("incident_hash", "TEXT"),
+            ],
+        }
+        for table, cols in migrations.items():
+            cursor = await self.conn.execute(f"PRAGMA table_info({table})")
+            existing_cols = {row["name"] for row in await cursor.fetchall()}
+            for col_name, col_def in cols:
+                if col_name not in existing_cols:
+                    await self.conn.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}"
+                    )
 
     async def close(self) -> None:
         """Close the database connection."""
@@ -124,6 +166,11 @@ class Database:
         allowed = {
             "mod_log_channel_id",
             "automod_log_channel_id",
+            "warning_log_channel_id",
+            "timeout_log_channel_id",
+            "ban_log_channel_id",
+            "raid_alert_channel_id",
+            "security_alert_channel_id",
             "mute_role_id",
             "leader_role_id",
             "head_mod_role_id",
@@ -177,6 +224,7 @@ class Database:
         """Update allowed columns on automod_configs."""
         allowed = {
             "enabled",
+            "sensitivity",
             "anti_spam",
             "anti_flood",
             "duplicate_detection",
@@ -185,10 +233,13 @@ class Database:
             "suspicious_links",
             "invite_links",
             "bad_words",
+            "anti_abuse",
             "excessive_caps",
             "repeated_chars",
             "new_account_protection",
+            "impersonation_protection",
             "raid_detection",
+            "mass_bot_join",
             "auto_escalation",
             "spam_threshold",
             "spam_window_seconds",
@@ -202,6 +253,9 @@ class Database:
             "min_account_age_hours",
             "raid_join_threshold",
             "raid_window_seconds",
+            "lockdown_duration_seconds",
+            "violation_decay_hours",
+            "confidence_threshold",
             "bad_words_list",
             "allowed_domains",
             "ignored_channels",
@@ -271,6 +325,207 @@ class Database:
         )
 
     # ------------------------------------------------------------------
+    # Members, Whitelist & Blocked Items
+    # ------------------------------------------------------------------
+
+    async def ensure_member(self, guild_id: int, user_id: int) -> dict[str, Any]:
+        row = await self.fetchone(
+            "SELECT * FROM members WHERE guild_id = ? AND user_id = ?",
+            (guild_id, user_id),
+        )
+        if row is not None:
+            return row
+        now = utc_now_iso()
+        await self.execute(
+            """
+            INSERT INTO members (guild_id, user_id, violation_score, total_violations, is_whitelisted, updated_at)
+            VALUES (?, ?, 0.0, 0, 0, ?)
+            """,
+            (guild_id, user_id, now),
+        )
+        return await self.fetchone(
+            "SELECT * FROM members WHERE guild_id = ? AND user_id = ?",
+            (guild_id, user_id),
+        ) or {}
+
+    async def update_member_score(
+        self,
+        guild_id: int,
+        user_id: int,
+        score_delta: float,
+        decay_hours: int = 24,
+    ) -> tuple[float, int]:
+        """Apply time-based decay to existing score, add delta, and persist."""
+        member = await self.ensure_member(guild_id, user_id)
+        current_score = float(member.get("violation_score", 0.0))
+        total_violations = int(member.get("total_violations", 0))
+        last_at = member.get("last_violation_at")
+
+        now_dt = datetime.now(timezone.utc)
+        if last_at and current_score > 0 and decay_hours > 0:
+            try:
+                last_dt = datetime.fromisoformat(str(last_at))
+                elapsed_hours = max(0.0, (now_dt - last_dt).total_seconds() / 3600.0)
+                decay_factor = max(0.0, 1.0 - (elapsed_hours / float(decay_hours)))
+                current_score *= decay_factor
+            except ValueError:
+                pass
+
+        new_score = round(max(0.0, current_score + score_delta), 2)
+        new_total = total_violations + 1
+        now_iso = now_dt.isoformat()
+        await self.execute(
+            """
+            UPDATE members
+            SET violation_score = ?, total_violations = ?, last_violation_at = ?, updated_at = ?
+            WHERE guild_id = ? AND user_id = ?
+            """,
+            (new_score, new_total, now_iso, now_iso, guild_id, user_id),
+        )
+        return new_score, new_total
+
+    async def set_member_whitelist(
+        self, guild_id: int, user_id: int, whitelisted: bool, added_by: int
+    ) -> None:
+        await self.ensure_member(guild_id, user_id)
+        await self.execute(
+            "UPDATE members SET is_whitelisted = ?, updated_at = ? WHERE guild_id = ? AND user_id = ?",
+            (1 if whitelisted else 0, utc_now_iso(), guild_id, user_id),
+        )
+        if whitelisted:
+            await self.execute(
+                """
+                INSERT OR IGNORE INTO automod_whitelist (guild_id, entity_type, entity_id, added_by, created_at)
+                VALUES (?, 'member', ?, ?, ?)
+                """,
+                (guild_id, user_id, added_by, utc_now_iso()),
+            )
+        else:
+            await self.execute(
+                "DELETE FROM automod_whitelist WHERE guild_id = ? AND entity_type = 'member' AND entity_id = ?",
+                (guild_id, user_id),
+            )
+
+    async def is_member_whitelisted(self, guild_id: int, user_id: int) -> bool:
+        row = await self.fetchone(
+            "SELECT is_whitelisted FROM members WHERE guild_id = ? AND user_id = ?",
+            (guild_id, user_id),
+        )
+        return bool(row and row.get("is_whitelisted"))
+
+    async def add_blocked_item(
+        self,
+        guild_id: int,
+        item_type: str,
+        value: str,
+        added_by: int,
+        severity: str = "medium",
+    ) -> None:
+        await self.execute(
+            """
+            INSERT OR REPLACE INTO blocked_items (guild_id, item_type, value, severity, added_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (guild_id, item_type, value.strip().lower(), severity, added_by, utc_now_iso()),
+        )
+
+    async def remove_blocked_item(self, guild_id: int, item_type: str, value: str) -> None:
+        await self.execute(
+            "DELETE FROM blocked_items WHERE guild_id = ? AND item_type = ? AND value = ?",
+            (guild_id, item_type, value.strip().lower()),
+        )
+
+    async def get_blocked_items(self, guild_id: int, item_type: Optional[str] = None) -> list[dict[str, Any]]:
+        if item_type:
+            return await self.fetchall(
+                "SELECT * FROM blocked_items WHERE guild_id = ? AND item_type = ? ORDER BY value ASC",
+                (guild_id, item_type),
+            )
+        return await self.fetchall(
+            "SELECT * FROM blocked_items WHERE guild_id = ? ORDER BY item_type, value ASC",
+            (guild_id,),
+        )
+
+    # ------------------------------------------------------------------
+    # Raid Events
+    # ------------------------------------------------------------------
+
+    async def create_raid_event(
+        self,
+        guild_id: int,
+        join_count: int,
+        lockdown_until: Optional[str],
+        details: str,
+    ) -> int:
+        return await self.execute(
+            """
+            INSERT INTO raid_events (guild_id, triggered_at, join_count, lockdown_active, lockdown_until, details)
+            VALUES (?, ?, ?, 1, ?, ?)
+            """,
+            (guild_id, utc_now_iso(), join_count, lockdown_until, details),
+        )
+
+    async def get_active_raid(self, guild_id: int) -> Optional[dict[str, Any]]:
+        return await self.fetchone(
+            "SELECT * FROM raid_events WHERE guild_id = ? AND lockdown_active = 1 ORDER BY id DESC LIMIT 1",
+            (guild_id,),
+        )
+
+    async def get_due_raid_lockdowns(self, now_iso: Optional[str] = None) -> list[dict[str, Any]]:
+        now_val = now_iso or utc_now_iso()
+        return await self.fetchall(
+            "SELECT * FROM raid_events WHERE lockdown_active = 1 AND lockdown_until IS NOT NULL AND lockdown_until <= ?",
+            (now_val,),
+        )
+
+    async def resolve_raid_event(self, guild_id: int, resolved_by: Optional[int] = None) -> None:
+        await self.execute(
+            """
+            UPDATE raid_events
+            SET lockdown_active = 0, resolved_at = ?, resolved_by = ?
+            WHERE guild_id = ? AND lockdown_active = 1
+            """,
+            (utc_now_iso(), resolved_by, guild_id),
+        )
+
+    # ------------------------------------------------------------------
+    # Appeals
+    # ------------------------------------------------------------------
+
+    async def create_appeal(
+        self, guild_id: int, user_id: int, reason: str, case_id: Optional[int] = None
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        appeal_id = await self.execute(
+            """
+            INSERT INTO appeals (guild_id, user_id, case_id, reason, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'pending', ?, ?)
+            """,
+            (guild_id, user_id, case_id, reason, now, now),
+        )
+        row = await self.fetchone("SELECT * FROM appeals WHERE appeal_id = ?", (appeal_id,))
+        assert row is not None
+        return row
+
+    async def get_appeal(self, guild_id: int, appeal_id: int) -> Optional[dict[str, Any]]:
+        return await self.fetchone(
+            "SELECT * FROM appeals WHERE guild_id = ? AND appeal_id = ?",
+            (guild_id, appeal_id),
+        )
+
+    async def update_appeal(
+        self, guild_id: int, appeal_id: int, status: str, reviewed_by: int, review_note: str
+    ) -> Optional[dict[str, Any]]:
+        await self.execute(
+            """
+            UPDATE appeals SET status = ?, reviewed_by = ?, review_note = ?, updated_at = ?
+            WHERE guild_id = ? AND appeal_id = ?
+            """,
+            (status, reviewed_by, review_note, utc_now_iso(), guild_id, appeal_id),
+        )
+        return await self.get_appeal(guild_id, appeal_id)
+
+    # ------------------------------------------------------------------
     # Moderation Cases
     # ------------------------------------------------------------------
 
@@ -286,6 +541,9 @@ class Database:
         duration_seconds: Optional[int] = None,
         channel_id: Optional[int] = None,
         status: str = "active",
+        severity: Optional[str] = None,
+        confidence: Optional[float] = None,
+        evidence: Optional[str] = None,
     ) -> dict[str, Any]:
         """Atomically allocate a per-guild case number and insert a case."""
         now = utc_now_iso()
@@ -301,8 +559,8 @@ class Database:
                 INSERT INTO moderation_cases (
                     guild_id, guild_case_number, moderator_id, moderator_name,
                     target_id, target_name, action, reason, duration_seconds,
-                    channel_id, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    channel_id, status, severity, confidence, evidence, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     guild_id,
@@ -316,6 +574,9 @@ class Database:
                     duration_seconds,
                     channel_id,
                     status,
+                    severity,
+                    confidence,
+                    evidence,
                     now,
                     now,
                 ),
@@ -385,6 +646,32 @@ class Database:
             """,
             (guild_id, limit),
         )
+
+    async def get_guild_stats(self, guild_id: int) -> dict[str, Any]:
+        """Return aggregate moderation statistics for /modstats."""
+        total_cases = await self.fetchone(
+            "SELECT COUNT(*) AS cnt FROM moderation_cases WHERE guild_id = ?", (guild_id,)
+        )
+        by_action = await self.fetchall(
+            "SELECT action, COUNT(*) AS cnt FROM moderation_cases WHERE guild_id = ? GROUP BY action ORDER BY cnt DESC LIMIT 10",
+            (guild_id,),
+        )
+        active_warns = await self.fetchone(
+            "SELECT COUNT(*) AS cnt FROM warnings WHERE guild_id = ? AND active = 1", (guild_id,)
+        )
+        total_violations = await self.fetchone(
+            "SELECT COUNT(*) AS cnt FROM automod_violations WHERE guild_id = ?", (guild_id,)
+        )
+        raids = await self.fetchone(
+            "SELECT COUNT(*) AS cnt FROM raid_events WHERE guild_id = ?", (guild_id,)
+        )
+        return {
+            "total_cases": total_cases["cnt"] if total_cases else 0,
+            "by_action": by_action,
+            "active_warnings": active_warns["cnt"] if active_warns else 0,
+            "total_automod_violations": total_violations["cnt"] if total_violations else 0,
+            "raid_events": raids["cnt"] if raids else 0,
+        }
 
     # ------------------------------------------------------------------
     # Warnings
@@ -469,7 +756,6 @@ class Database:
         expires_at: str,
         case_id: Optional[int] = None,
     ) -> int:
-        # Deactivate any prior active punishment of the same type for this user to avoid duplicates
         await self.execute(
             """
             UPDATE active_punishments
@@ -536,15 +822,34 @@ class Database:
         guild_id: int,
         user_id: int,
         rule_name: str,
-        severity: int = 1,
+        category: str = "spam",
+        severity: str = "medium",
+        confidence: float = 1.0,
+        score_delta: float = 1.0,
         details: Optional[str] = None,
+        evidence: Optional[str] = None,
+        incident_hash: Optional[str] = None,
     ) -> int:
         await self.execute(
             """
-            INSERT INTO automod_violations (guild_id, user_id, rule_name, severity, details, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO automod_violations (
+                guild_id, user_id, category, rule_name, severity,
+                confidence, score_delta, details, evidence, incident_hash, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (guild_id, user_id, rule_name, severity, details, utc_now_iso()),
+            (
+                guild_id,
+                user_id,
+                category,
+                rule_name,
+                severity,
+                confidence,
+                score_delta,
+                details,
+                evidence,
+                incident_hash,
+                utc_now_iso(),
+            ),
         )
         row = await self.fetchone(
             "SELECT COUNT(*) AS cnt FROM automod_violations WHERE guild_id = ? AND user_id = ?",
