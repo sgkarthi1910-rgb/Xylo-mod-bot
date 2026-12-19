@@ -56,6 +56,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         self, interaction: discord.Interaction, user: Optional[discord.User] = None
     ) -> None:
         assert interaction.guild is not None and isinstance(interaction.user, discord.Member)
+        await interaction.response.defer()
         target: discord.User | discord.Member = user or interaction.user
         member = interaction.guild.get_member(target.id)
         guild_config = await self.bot.db.ensure_guild_config(interaction.guild.id)
@@ -90,7 +91,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         embed.add_field(name="Moderation Cases", value=str(len(cases)), inline=True)
         embed.add_field(name="Active Warnings", value=str(len(warns)), inline=True)
 
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="serverinfo", description="Display server statistics and moderation overview.")
     @app_commands.checks.cooldown(1, 3.0)
