@@ -29,6 +29,7 @@ class ConfigurationCog(commands.Cog, name="Configuration"):
     @require_staff_level(StaffLevel.LEADER)
     async def view(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         cfg = await self.bot.db.ensure_guild_config(interaction.guild.id)
         rules = await self.bot.db.ensure_escalation_rules(interaction.guild.id)
 
@@ -73,7 +74,7 @@ class ConfigurationCog(commands.Cog, name="Configuration"):
             value="\n".join(rule_lines) if rule_lines else "Default rules active",
             inline=False,
         )
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed)
 
     @config_group.command(name="log_channel", description="Set the moderation log channel.")
     @app_commands.describe(channel="Text channel for moderation logs")
@@ -82,8 +83,9 @@ class ConfigurationCog(commands.Cog, name="Configuration"):
         self, interaction: discord.Interaction, channel: discord.TextChannel
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         await self.bot.db.update_guild_config(interaction.guild.id, mod_log_channel_id=channel.id)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("Log Channel Set", f"Moderation logs will be sent to {channel.mention}.")
         )
 
@@ -94,8 +96,9 @@ class ConfigurationCog(commands.Cog, name="Configuration"):
         self, interaction: discord.Interaction, channel: discord.TextChannel
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         await self.bot.db.update_guild_config(interaction.guild.id, automod_log_channel_id=channel.id)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("AutoMod Channel Set", f"AutoMod logs will be sent to {channel.mention}.")
         )
 
@@ -116,6 +119,7 @@ class ConfigurationCog(commands.Cog, name="Configuration"):
         channel: discord.TextChannel,
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         col_map = {
             "automod_logs": "automod_log_channel_id",
             "warning_logs": "warning_log_channel_id",
@@ -125,7 +129,7 @@ class ConfigurationCog(commands.Cog, name="Configuration"):
             "security_alerts": "security_alert_channel_id",
         }
         await self.bot.db.update_guild_config(interaction.guild.id, **{col_map[log_type]: channel.id})
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("Dedicated Log Channel Set", f"`{log_type}` mapped to {channel.mention}.")
         )
 
@@ -134,8 +138,9 @@ class ConfigurationCog(commands.Cog, name="Configuration"):
     @require_staff_level(StaffLevel.LEADER)
     async def mute_role(self, interaction: discord.Interaction, role: discord.Role) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         await self.bot.db.update_guild_config(interaction.guild.id, mute_role_id=role.id)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("Mute Role Set", f"Mute role configured to {role.mention}.")
         )
 
@@ -149,6 +154,7 @@ class ConfigurationCog(commands.Cog, name="Configuration"):
         role: discord.Role,
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         column_map = {
             "leader": "leader_role_id",
             "head_mod": "head_mod_role_id",
@@ -157,7 +163,7 @@ class ConfigurationCog(commands.Cog, name="Configuration"):
             "trial_mod": "trial_mod_role_id",
         }
         await self.bot.db.update_guild_config(interaction.guild.id, **{column_map[rank]: role.id})
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("Staff Role Updated", f"**{rank}** mapped to {role.mention} (`{role.id}`).")
         )
 
@@ -166,10 +172,11 @@ class ConfigurationCog(commands.Cog, name="Configuration"):
     @require_staff_level(StaffLevel.LEADER)
     async def dm_notifications(self, interaction: discord.Interaction, enabled: bool) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         await self.bot.db.update_guild_config(
             interaction.guild.id, dm_notifications=1 if enabled else 0
         )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed(
                 "DM Notifications Updated",
                 f"Member DM notifications are now **{'ENABLED' if enabled else 'DISABLED'}**.",
@@ -189,12 +196,13 @@ class ConfigurationCog(commands.Cog, name="Configuration"):
         allow_auto_ban: bool,
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         await self.bot.db.update_guild_config(
             interaction.guild.id,
             allow_auto_kick=1 if allow_auto_kick else 0,
             allow_auto_ban=1 if allow_auto_ban else 0,
         )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed(
                 "AutoMod Safeguards Updated",
                 f"Auto-Kick: **{'Allowed' if allow_auto_kick else 'Blocked'}**\n"

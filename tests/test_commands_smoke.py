@@ -174,6 +174,10 @@ async def test_slash_commands_execute_cleanly(tmp_path: Path) -> None:
 
         ix = _make_mock_interaction(guild, owner_member, channel)
         await config_cog.view.callback(config_cog, ix)
-        ix.response.send_message.assert_awaited()
+        ix.followup.send.assert_awaited()
+
+        ix = _make_mock_interaction(guild, owner_member, channel)
+        await config_cog.log_channel.callback(config_cog, ix, channel)
+        ix.followup.send.assert_awaited()
     finally:
         await bot.close()
