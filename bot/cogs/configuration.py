@@ -99,7 +99,7 @@ class ConfigurationCog(commands.Cog, name="Configuration"):
             embed=success_embed("AutoMod Channel Set", f"AutoMod logs will be sent to {channel.mention}.")
         )
 
-    @config_group.command(name="dedicated_log", description="Configure dedicated log channels (#warning-logs, #timeout-logs, #ban-logs, #raid-alerts, #security-alerts).")
+    @config_group.command(name="dedicated_log", description="Configure dedicated log & alert channels (warnings, timeouts, bans, raids, security).")
     @app_commands.describe(log_type="Type of log channel", channel="Target text channel")
     @require_staff_level(StaffLevel.LEADER)
     async def dedicated_log(
