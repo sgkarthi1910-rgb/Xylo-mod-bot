@@ -115,41 +115,6 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         )
         await interaction.response.send_message(embed=embed)
 
-    @app_commands.command(name="modlogs", description="View paginated moderation logs for a user or the server.")
-    @app_commands.describe(user="Optional user to filter logs by")
-    @app_commands.checks.cooldown(1, 3.0)
-    @require_staff_level(StaffLevel.TRIAL_MODERATOR)
-    async def modlogs(
-        self, interaction: discord.Interaction, user: Optional[discord.User] = None
-    ) -> None:
-        assert interaction.guild is not None
-        await interaction.response.defer()
-
-        if user is not None:
-            cases = await self.bot.db.get_user_cases(interaction.guild.id, user.id, limit=100)
-            title = f"Moderation Logs — {user}"
-        else:
-            cases = await self.bot.db.get_guild_cases(interaction.guild.id, limit=100)
-            title = f"Server Moderation Logs — {interaction.guild.name}"
-
-        if not cases:
-            await interaction.followup.send(embed=info_embed(title, "No moderation cases found."))
-            return
-
-        def build_page(items: list[dict[str, Any]], page: int, total: int) -> discord.Embed:
-            lines = [
-                f"**Case #{c['guild_case_number']}** | `{str(c['action']).upper()}` — "
-                f"{c['target_name']} (`{c['target_id']}`)\n"
-                f"↳ Mod: {c['moderator_name']} | Reason: {c['reason'][:80]}"
-                for c in items
-            ]
-            embed = info_embed(f"{title} ({len(cases)} total)", "\n\n".join(lines))
-            embed.set_footer(text=f"Page {page}/{total}")
-            return embed
-
-        view = PaginationView(interaction.user.id, cases, page_size=5, embed_builder=build_page)
-        await interaction.followup.send(embed=view.build_current_embed(), view=view)
-
     @app_commands.command(name="modhistory", description="View moderation history for a member.")
     @app_commands.describe(user="Member or user to inspect")
     @app_commands.checks.cooldown(1, 3.0)

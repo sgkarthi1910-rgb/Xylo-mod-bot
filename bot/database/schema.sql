@@ -19,9 +19,34 @@ CREATE TABLE IF NOT EXISTS guild_configs (
     dm_notifications INTEGER NOT NULL DEFAULT 1,
     allow_auto_ban INTEGER NOT NULL DEFAULT 0,
     allow_auto_kick INTEGER NOT NULL DEFAULT 0,
+    log_retention_days INTEGER NOT NULL DEFAULT 90,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS activity_logs (
+    log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    category TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    actor_id INTEGER,
+    target_id INTEGER,
+    channel_id INTEGER,
+    message_id INTEGER,
+    before_state TEXT,
+    after_state TEXT,
+    event_timestamp TEXT NOT NULL,
+    audit_log_id INTEGER,
+    evidence_metadata TEXT,
+    dedup_key TEXT,
+    delivered INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_activity_guild_cat_ts ON activity_logs (guild_id, category, event_timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_activity_guild_actor ON activity_logs (guild_id, actor_id);
+CREATE INDEX IF NOT EXISTS idx_activity_guild_target ON activity_logs (guild_id, target_id);
+CREATE INDEX IF NOT EXISTS idx_activity_guild_channel ON activity_logs (guild_id, channel_id);
+CREATE INDEX IF NOT EXISTS idx_activity_guild_message ON activity_logs (guild_id, message_id);
 
 CREATE TABLE IF NOT EXISTS members (
     guild_id INTEGER NOT NULL,

@@ -18,6 +18,7 @@ if str(BOT_DIR) not in sys.path:
 
 from config import BotConfig, setup_logging
 from database import Database
+from services.audit_service import AuditService
 from services.automod_service import AutoModService
 from services.logging_service import LoggingService
 from services.moderation_service import ModerationService
@@ -36,6 +37,8 @@ COGS = [
     "cogs.information",
     "cogs.configuration",
     "cogs.appeals",
+    "cogs.audit",
+    "cogs.modlogs",
 ]
 
 
@@ -48,6 +51,15 @@ class ModerationBot(commands.Bot):
         intents.message_content = True
         intents.guilds = True
         intents.moderation = True
+        intents.messages = True
+        intents.voice_states = True
+        intents.reactions = True
+        intents.emojis_and_stickers = True
+        intents.guild_scheduled_events = True
+        intents.integrations = True
+        intents.webhooks = True
+        intents.auto_moderation_configuration = True
+        intents.auto_moderation_execution = True
 
         super().__init__(
             command_prefix=commands.when_mentioned,
@@ -61,6 +73,7 @@ class ModerationBot(commands.Bot):
         self.mod_service = ModerationService(self.db, self.logging_service)
         self.punishment_service = PunishmentService(self.db, self.logging_service)
         self.automod_service = AutoModService()
+        self.audit_service = AuditService(self.db)
 
     async def setup_hook(self) -> None:
         await self.db.connect()

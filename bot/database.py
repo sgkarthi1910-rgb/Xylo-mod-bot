@@ -54,6 +54,7 @@ class Database:
                 ("ban_log_channel_id", "INTEGER"),
                 ("raid_alert_channel_id", "INTEGER"),
                 ("security_alert_channel_id", "INTEGER"),
+                ("log_retention_days", "INTEGER NOT NULL DEFAULT 90"),
             ],
             "moderation_cases": [
                 ("severity", "TEXT"),
@@ -180,6 +181,7 @@ class Database:
             "dm_notifications",
             "allow_auto_ban",
             "allow_auto_kick",
+            "log_retention_days",
         }
         filtered = {k: v for k, v in fields.items() if k in allowed}
         await self.ensure_guild_config(guild_id)
@@ -869,3 +871,129 @@ class Database:
             "DELETE FROM automod_violations WHERE guild_id = ? AND user_id = ?",
             (guild_id, user_id),
         )
+
+    # ------------------------------------------------------------------
+    # Comprehensive Activity & Audit Logs
+    # ------------------------------------------------------------------
+
+    async def record_activity_log(
+        self,
+        guild_id: int,
+        category: str,
+        event_type: str,
+        actor_id: Optional[int] = None,
+        target_id: Optional[int] = None,
+        channel_id: Optional[int] = None,
+        message_id: Optional[int] = None,
+        before_state: Optional[str] = None,
+        after_state: Optional[str] = None,
+        event_timestamp: Optional[str] = None,
+        audit_log_id: Optional[int] = None,
+        evidence_metadata: Optional[str] = None,
+        dedup_key: Optional[str] = None,
+    ) -> dict[str, Any]:
+        ts = event_timestamp or utc_now_iso()
+        log_id = await self.execute(
+            """
+            INSERT INTO activity_logs (
+                guild_id, category, event_type, actor_id, target_id,
+                channel_id, message_id, before_state, after_state,
+                event_timestamp, audit_log_id, evidence_metadata, dedup_key, delivered
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+            """,
+            (
+                guild_id,
+                category,
+                event_type,
+                actor_id,
+                target_id,
+                channel_id,
+                message_id,
+                before_state,
+                after_state,
+                ts,
+                audit_log_id,
+                evidence_metadata,
+                dedup_key,
+            ),
+        )
+        row = await self.fetchone("SELECT * FROM activity_logs WHERE log_id = ?", (log_id,))
+        assert row is not None
+        return row
+
+    async def mark_activity_delivered(self, log_id: int) -> None:
+        await self.execute(
+            "UPDATE activity_logs SET delivered = 1 WHERE log_id = ?", (log_id,)
+        )
+
+    async def query_activity_logs(
+        self,
+        guild_id: int,
+        category: Optional[str] = None,
+        user_id: Optional[int] = None,
+        channel_id: Optional[int] = None,
+        message_id: Optional[int] = None,
+        event_type: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        search_text: Optional[str] = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        clauses = ["guild_id = ?"]
+        params: list[Any] = [guild_id]
+
+        if category and category != "all":
+            clauses.append("category = ?")
+            params.append(category)
+        if user_id is not None:
+            clauses.append("(actor_id = ? OR target_id = ?)")
+            params.extend([user_id, user_id])
+        if channel_id is not None:
+            clauses.append("channel_id = ?")
+            params.append(channel_id)
+        if message_id is not None:
+            clauses.append("message_id = ?")
+            params.append(message_id)
+        if event_type:
+            clauses.append("event_type LIKE ?")
+            params.append(f"%{event_type.strip()}%")
+        if date_from:
+            clauses.append("event_timestamp >= ?")
+            params.append(date_from)
+        if date_to:
+            clauses.append("event_timestamp <= ?")
+            params.append(date_to)
+        if search_text:
+            like = f"%{search_text.strip()}%"
+            clauses.append(
+                "(event_type LIKE ? OR COALESCE(before_state, '') LIKE ? "
+                "OR COALESCE(after_state, '') LIKE ? OR COALESCE(evidence_metadata, '') LIKE ?)"
+            )
+            params.extend([like, like, like, like])
+
+        where_sql = " AND ".join(clauses)
+        params.append(max(1, min(limit, 1000)))
+        return await self.fetchall(
+            f"SELECT * FROM activity_logs WHERE {where_sql} ORDER BY log_id DESC LIMIT ?",
+            tuple(params),
+        )
+
+    async def apply_log_retention(self, guild_id: int, cutoff_iso: str) -> int:
+        async with self._lock:
+            cursor = await self.conn.execute(
+                "DELETE FROM activity_logs WHERE guild_id = ? AND event_timestamp < ?",
+                (guild_id, cutoff_iso),
+            )
+            await self.conn.commit()
+            return cursor.rowcount or 0
+
+    async def backup_database(self, backup_path: Path) -> Path:
+        """Create a consistent SQLite hot backup file."""
+        backup_path.parent.mkdir(parents=True, exist_ok=True)
+        async with self._lock:
+            dest = await aiosqlite.connect(backup_path)
+            try:
+                await self.conn.backup(dest)
+            finally:
+                await dest.close()
+        return backup_path

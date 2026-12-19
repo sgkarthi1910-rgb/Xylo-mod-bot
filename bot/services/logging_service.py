@@ -90,6 +90,25 @@ class LoggingService:
             evidence=evidence,
         )
 
+        act_lower = action.lower()
+        if is_automod or act_lower.startswith("automod_"):
+            act_category = "automod"
+        elif any(k in act_lower for k in ("raid", "lockdown", "security", "impersonation")):
+            act_category = "security"
+        else:
+            act_category = "moderation"
+
+        await self.db.record_activity_log(
+            guild_id=guild.id,
+            category=act_category,
+            event_type=action,
+            actor_id=moderator.id,
+            target_id=target.id,
+            channel_id=channel.id if channel else None,
+            after_state=f"Case #{case['guild_case_number']} | {reason}",
+            evidence_metadata=evidence,
+        )
+
         guild_config = await self.db.ensure_guild_config(guild.id)
         log_channel_id = self._select_log_channel_id(guild_config, action, is_automod)
 
