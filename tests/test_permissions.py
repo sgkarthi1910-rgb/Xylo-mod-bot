@@ -67,3 +67,32 @@ def test_validate_moderation_target_owner_and_self_protection() -> None:
     assert validate_moderation_target(actor, owner_obj, guild, cfg, bot_member).allowed is False
     assert validate_moderation_target(actor, self_obj, guild, cfg, bot_member).allowed is False
     assert validate_moderation_target(actor, bot_obj, guild, cfg, bot_member).allowed is False
+
+
+def test_custom_server_role_name_hierarchy() -> None:
+    guild = SimpleNamespace(owner_id=1)
+    cfg: dict = {}
+
+    def _named_member(uid: int, role_name: str, pos: int) -> SimpleNamespace:
+        role = SimpleNamespace(id=uid * 10, name=role_name, position=pos)
+        return SimpleNamespace(
+            id=uid,
+            guild=guild,
+            roles=[role],
+            top_role=role,
+            guild_permissions=SimpleNamespace(administrator=False),
+        )
+
+    founder = _named_member(2, "Founder", 60)
+    cofounder = _named_member(3, "Co-Founders", 50)
+    developer = _named_member(4, "Developers", 40)
+    team = _named_member(5, "Team", 30)
+    vip = _named_member(6, "VIP", 20)
+    client = _named_member(7, "Clients", 10)
+
+    assert get_staff_level(founder, cfg) == StaffLevel.LEADER
+    assert get_staff_level(cofounder, cfg) == StaffLevel.HEAD_MODERATOR
+    assert get_staff_level(developer, cfg) == StaffLevel.SENIOR_MODERATOR
+    assert get_staff_level(team, cfg) == StaffLevel.MODERATOR
+    assert get_staff_level(vip, cfg) == StaffLevel.NONE
+    assert get_staff_level(client, cfg) == StaffLevel.NONE

@@ -60,6 +60,23 @@ def get_staff_level(member: discord.Member, guild_config: dict[str, Any]) -> Sta
         if role_id and int(role_id) in member_role_ids:
             return level
 
+    # Fallback: match standard server hierarchy role names when role IDs are not explicitly set
+    role_names = {
+        str(getattr(role, "name", "")).strip().lower()
+        for role in member.roles
+        if getattr(role, "name", None)
+    }
+    name_mapping: list[tuple[set[str], StaffLevel]] = [
+        ({"founder", "founders", "leader"}, StaffLevel.LEADER),
+        ({"co-founder", "co-founders", "cofounder", "cofounders", "head moderator", "head mod"}, StaffLevel.HEAD_MODERATOR),
+        ({"developer", "developers", "dev", "senior moderator", "senior mod"}, StaffLevel.SENIOR_MODERATOR),
+        ({"team", "co-worker", "co-workers", "moderator", "mod"}, StaffLevel.MODERATOR),
+        ({"trial moderator", "trial mod"}, StaffLevel.TRIAL_MODERATOR),
+    ]
+    for names, level in name_mapping:
+        if role_names & names:
+            return level
+
     # Fallback: Discord Administrators without an explicit role ID get Leader-level authority
     if member.guild_permissions.administrator:
         return StaffLevel.LEADER
