@@ -108,6 +108,21 @@ class AutoModCog(commands.Cog, name="AutoMod"):
             try:
                 await message.delete()
                 deleted = True
+            except discord.HTTPException as exc:
+                self.bot.logger.warning(
+                    "AutoMod failed to delete message %s in #%s (%s): %s",
+                    message.id,
+                    getattr(message.channel, "name", message.channel.id),
+                    message.guild.id,
+                    exc,
+                )
+
+        if match.rule_name == "bad_words":
+            try:
+                await message.channel.send(
+                    f"⚠️ {message.author.mention}, your message was removed — {match.details}",
+                    delete_after=8.0,
+                )
             except discord.HTTPException:
                 pass
 
