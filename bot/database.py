@@ -34,6 +34,7 @@ class Database:
         self.db_path = Path(db_path)
         self._conn: Optional[aiosqlite.Connection] = None
         self._lock = asyncio.Lock()
+        self._guild_config_cache: dict[int, dict[str, Any]] = {}
 
     async def connect(self) -> None:
         """Open connection, initialize schema, and apply non-destructive migrations."""
@@ -139,10 +140,15 @@ class Database:
         default_roles: Optional[dict[str, Optional[int]]] = None,
     ) -> dict[str, Any]:
         """Return guild_configs row, creating defaults if missing."""
+        cached = self._guild_config_cache.get(guild_id)
+        if cached is not None:
+            return dict(cached)
+
         existing = await self.fetchone(
             "SELECT * FROM guild_configs WHERE guild_id = ?", (guild_id,)
         )
         if existing is not None:
+            self._guild_config_cache[guild_id] = dict(existing)
             return existing
 
         now = utc_now_iso()
@@ -165,9 +171,12 @@ class Database:
                 now,
             ),
         )
-        return await self.fetchone(
+        created = await self.fetchone(
             "SELECT * FROM guild_configs WHERE guild_id = ?", (guild_id,)
         ) or {}
+        if created:
+            self._guild_config_cache[guild_id] = dict(created)
+        return created
 
     async def update_guild_config(self, guild_id: int, **fields: Any) -> dict[str, Any]:
         """Update allowed columns on guild_configs."""
@@ -189,6 +198,7 @@ class Database:
             "allow_auto_ban",
             "allow_auto_kick",
             "log_retention_days",
+            "log_categories_config",
         }
         filtered = {k: v for k, v in fields.items() if k in allowed}
         await self.ensure_guild_config(guild_id)
@@ -202,6 +212,7 @@ class Database:
             f"UPDATE guild_configs SET {assignments} WHERE guild_id = ?",
             values,
         )
+        self._guild_config_cache.pop(guild_id, None)
         return await self.ensure_guild_config(guild_id)
 
     async def ensure_automod_config(self, guild_id: int) -> dict[str, Any]:
