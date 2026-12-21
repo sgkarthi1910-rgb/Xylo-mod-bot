@@ -108,29 +108,6 @@ class AuditCog(commands.Cog, name="Audit Logging"):
         except Exception as exc:
             logger.debug("Failed to persist message snapshot %s: %s", message.id, exc)
 
-        is_thread = isinstance(message.channel, discord.Thread)
-        att_text = ", ".join(f"{a['filename']} ({a['url']})" for a in attachments_meta) if attachments_meta else None
-        content_preview = (message.content or "*[Attachment/Embed only]*")[:1000]
-        await self.bot.audit_service.record_and_dispatch(
-            guild=message.guild,
-            category="messages",
-            event_type="thread_reply" if is_thread else "message_sent",
-            title="Thread Reply Sent" if is_thread else "Message Sent",
-            actor_id=message.author.id,
-            channel_id=message.channel.id,
-            message_id=message.id,
-            after_state=content_preview,
-            evidence_metadata={
-                "AUTHOR": f"{message.author} ({message.author.id})",
-                "CHANNEL": f"#{getattr(message.channel, 'name', message.channel.id)}",
-                "ATTACHMENTS": att_text,
-                "REPLY TO": f"`{reply_to_id}`" if reply_to_id else None,
-                "TIME": message.created_at.isoformat() if message.created_at else None,
-            },
-            dedup_key=f"msg_sent:{message.id}",
-            dispatch_to_discord=False,
-        )
-
     @commands.Cog.listener()
     async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
         if before.guild is None or before.author.bot:
