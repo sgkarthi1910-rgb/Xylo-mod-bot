@@ -196,24 +196,7 @@ async def test_all_new_community_ticket_leveling_music_and_reactionsnipe(tmp_pat
         await l_cog.leaderboard.callback(l_cog, _ix(guild, member, text_ch))
         await l_cog.disable.callback(l_cog, _ix(guild, leader, text_ch))
 
-        # 8. Music
-        m_cog = bot.get_cog("Music System")
-        await m_cog.join.callback(m_cog, _ix(guild, leader, text_ch))
-        guild.voice_client = voice_client
-        await m_cog.play.callback(m_cog, _ix(guild, leader, text_ch), "https://example.com/song.mp3")
-        voice_client.is_playing = MagicMock(return_value=True)
-        await m_cog.pause.callback(m_cog, _ix(guild, leader, text_ch))
-        voice_client.is_playing = MagicMock(return_value=False)
-        voice_client.is_paused = MagicMock(return_value=True)
-        await m_cog.resume.callback(m_cog, _ix(guild, leader, text_ch))
-        voice_client.is_paused = MagicMock(return_value=False)
-        await m_cog.queue.callback(m_cog, _ix(guild, leader, text_ch))
-        await m_cog.nowplaying.callback(m_cog, _ix(guild, leader, text_ch))
-        await m_cog.skip.callback(m_cog, _ix(guild, leader, text_ch))
-        await m_cog.stop.callback(m_cog, _ix(guild, leader, text_ch))
-        await m_cog.leave.callback(m_cog, _ix(guild, leader, text_ch))
-
-        # 9. /reactionsnipe
+        # 8. /reactionsnipe
         info_cog = bot.get_cog("Moderation Information")
         await info_cog.on_raw_reaction_remove(
             SimpleNamespace(guild_id=guild.id, channel_id=text_ch.id, message_id=999, user_id=member.id, emoji="🔥")

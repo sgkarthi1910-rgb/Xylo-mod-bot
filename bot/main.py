@@ -55,7 +55,6 @@ COGS = [
     "cogs.tickets",
     "cogs.community",
     "cogs.leveling",
-    "cogs.music",
 ]
 
 

@@ -266,7 +266,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
 
         await interaction.followup.send(embed=embed)
 
-    @app_commands.command(name="help", description="List all moderation, AutoMod, community, leveling, music, and config commands.")
+    @app_commands.command(name="help", description="List all moderation, AutoMod, community, leveling, and config commands.")
     @app_commands.checks.cooldown(1, 3.0)
     async def help_command(self, interaction: discord.Interaction) -> None:
         embed = info_embed(
@@ -350,14 +350,6 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         embed.add_field(
             name="📈 Leveling",
             value="`/leveling enable`, `/leveling disable`, `/leveling channel`, `/leveling setxp`, `/rank`, `/leaderboard`",
-            inline=False,
-        )
-        embed.add_field(
-            name="🎵 Music",
-            value=(
-                "`/music join`, `/music leave`, `/music play`, `/music pause`, `/music resume`, "
-                "`/music skip`, `/music stop`, `/music queue`, `/music nowplaying`"
-            ),
             inline=False,
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)

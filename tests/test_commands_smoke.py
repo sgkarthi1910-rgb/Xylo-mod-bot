@@ -206,7 +206,7 @@ async def test_command_registration_dedup_and_sync(tmp_path: Path) -> None:
         assert failed_again == {}
 
         summary = bot._audit_and_deduplicate_commands()
-        assert summary["top_level"] == 63
+        assert summary["top_level"] == 62
         assert summary["duplicates"] == 0
 
         # Global sync: when remote matches local, tree.sync() should be skipped
@@ -260,7 +260,7 @@ async def test_dev_guild_sync_clears_conflicting_global_commands(tmp_path: Path)
         # First sync() clears global commands, second sync(guild=...) syncs guild commands
         assert bot.tree.sync.await_count == 2
         assert bot.tree.get_commands(guild=None) == []
-        assert len(bot.tree.get_commands(guild=discord.Object(id=987654321))) == 63
+        assert len(bot.tree.get_commands(guild=discord.Object(id=987654321))) == 62
     finally:
         await bot.close()
 
