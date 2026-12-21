@@ -326,10 +326,13 @@ class ModerationBot(commands.Bot):
                 "An internal error occurred while executing this command.",
             )
 
-        if interaction.response.is_done():
-            await interaction.followup.send(embed=embed, ephemeral=True)
-        else:
-            await interaction.response.send_message(embed=embed, ephemeral=True)
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(embed=embed, ephemeral=True)
+            else:
+                await interaction.response.send_message(embed=embed, ephemeral=True)
+        except discord.HTTPException as exc:
+            self.logger.warning("Failed to send error response for interaction: %s", exc)
 
     async def close(self) -> None:
         await super().close()

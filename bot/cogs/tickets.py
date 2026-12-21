@@ -265,14 +265,15 @@ class TicketsCog(commands.Cog, name="Ticket System"):
     @require_staff_level(StaffLevel.MODERATOR)
     async def add(self, interaction: discord.Interaction, member: discord.Member) -> None:
         assert interaction.channel is not None
+        await interaction.response.defer()
         ticket = await self.bot.db.get_open_ticket_by_channel(interaction.channel.id)
         if ticket is None or not isinstance(interaction.channel, discord.TextChannel):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=error_embed("Not a Ticket", "Use this inside an open ticket channel."), ephemeral=True
             )
             return
         await interaction.channel.set_permissions(member, view_channel=True, send_messages=True, read_message_history=True)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("Member Added", f"Added {member.mention} to this ticket.")
         )
 
@@ -281,14 +282,15 @@ class TicketsCog(commands.Cog, name="Ticket System"):
     @require_staff_level(StaffLevel.MODERATOR)
     async def remove(self, interaction: discord.Interaction, member: discord.Member) -> None:
         assert interaction.channel is not None
+        await interaction.response.defer()
         ticket = await self.bot.db.get_open_ticket_by_channel(interaction.channel.id)
         if ticket is None or not isinstance(interaction.channel, discord.TextChannel):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=error_embed("Not a Ticket", "Use this inside an open ticket channel."), ephemeral=True
             )
             return
         await interaction.channel.set_permissions(member, overwrite=None)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("Member Removed", f"Removed {member.mention} from this ticket.")
         )
 

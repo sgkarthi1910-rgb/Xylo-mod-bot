@@ -65,6 +65,7 @@ class LevelingCog(commands.Cog, name="Leveling System"):
         self, interaction: discord.Interaction, member: Optional[discord.Member] = None
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         target = member or interaction.user
         row = await self.bot.db.get_user_level(interaction.guild.id, target.id)
         lvl = int(row["level"])
@@ -77,14 +78,15 @@ class LevelingCog(commands.Cog, name="Leveling System"):
             f"**Tracked Messages:** {row['total_messages']}",
         )
         embed.set_thumbnail(url=target.display_avatar.url)
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="leaderboard", description="View the server's top XP leaderboard.")
     async def leaderboard(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         rows = await self.bot.db.get_leaderboard(interaction.guild.id, limit=10)
         if not rows:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=info_embed("Server Leaderboard", "No XP recorded yet.")
             )
             return
@@ -92,7 +94,7 @@ class LevelingCog(commands.Cog, name="Leveling System"):
             f"**#{idx}.** <@{r['user_id']}> — Level **{r['level']}** (`{r['xp']} XP`)"
             for idx, r in enumerate(rows, start=1)
         ]
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=info_embed(f"🏆 {interaction.guild.name} Leaderboard", "\n".join(lines))
         )
 
@@ -100,8 +102,9 @@ class LevelingCog(commands.Cog, name="Leveling System"):
     @require_staff_level(StaffLevel.LEADER)
     async def enable(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
         await self.bot.db.update_leveling_config(interaction.guild.id, enabled=1)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("Leveling Enabled", "XP & leveling is now **ENABLED**."), ephemeral=True
         )
 
@@ -109,8 +112,9 @@ class LevelingCog(commands.Cog, name="Leveling System"):
     @require_staff_level(StaffLevel.LEADER)
     async def disable(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
         await self.bot.db.update_leveling_config(interaction.guild.id, enabled=0)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("Leveling Disabled", "XP & leveling is now **DISABLED**."), ephemeral=True
         )
 
@@ -119,8 +123,9 @@ class LevelingCog(commands.Cog, name="Leveling System"):
     @require_staff_level(StaffLevel.LEADER)
     async def channel(self, interaction: discord.Interaction, channel: discord.TextChannel) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
         await self.bot.db.update_leveling_config(interaction.guild.id, announce_channel_id=channel.id)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("Level-Up Channel Set", f"Level-up announcements will be sent to {channel.mention}."),
             ephemeral=True,
         )
@@ -132,8 +137,9 @@ class LevelingCog(commands.Cog, name="Leveling System"):
         self, interaction: discord.Interaction, member: discord.Member, xp: app_commands.Range[int, 0, 10000000]
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
         updated = await self.bot.db.set_user_xp(interaction.guild.id, member.id, int(xp))
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed(
                 "XP Updated",
                 f"Set {member.mention}'s XP to **{updated['xp']}** (Level **{updated['level']}**).",

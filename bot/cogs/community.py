@@ -236,13 +236,14 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
         message: str = "Welcome to **{server}**, {user}! You are member #{count}.",
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
         await self.bot.db.update_welcome_config(
             interaction.guild.id,
             welcome_enabled=1,
             welcome_channel_id=channel.id,
             welcome_message=message,
         )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("Welcome Configured", f"Welcome messages enabled in {channel.mention}."),
             ephemeral=True,
         )
@@ -257,13 +258,14 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
         message: str = "**{username}** has left **{server}**.",
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
         await self.bot.db.update_welcome_config(
             interaction.guild.id,
             leave_enabled=1,
             leave_channel_id=channel.id,
             leave_message=message,
         )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("Leave Messages Configured", f"Leave messages enabled in {channel.mention}."),
             ephemeral=True,
         )
@@ -275,13 +277,14 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
         self, interaction: discord.Interaction, target: Literal["welcome", "leave", "both"] = "both"
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
         fields = {}
         if target in ("welcome", "both"):
             fields["welcome_enabled"] = 0
         if target in ("leave", "both"):
             fields["leave_enabled"] = 0
         await self.bot.db.update_welcome_config(interaction.guild.id, **fields)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("Greetings Disabled", f"Disabled **{target}** greeting messages."),
             ephemeral=True,
         )
@@ -290,9 +293,10 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
     @require_staff_level(StaffLevel.LEADER)
     async def welcome_test(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None and isinstance(interaction.user, discord.Member)
+        await interaction.response.defer(ephemeral=True)
         cfg = await self.bot.db.ensure_welcome_config(interaction.guild.id)
         text = self._format_greeting(cfg["welcome_message"], interaction.user)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed(f"Welcome Preview — {interaction.guild.name}", text),
             ephemeral=True,
         )
@@ -401,21 +405,22 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
     @app_commands.describe(giveaway_id="Giveaway ID")
     @require_staff_level(StaffLevel.MODERATOR)
     async def giveaway_reroll(self, interaction: discord.Interaction, giveaway_id: int) -> None:
+        await interaction.response.defer()
         gw = await self.bot.db.get_giveaway(giveaway_id)
         if gw is None:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=error_embed("Not Found", f"Giveaway `#{giveaway_id}` not found."), ephemeral=True
             )
             return
         entrants: list[int] = json.loads(gw.get("entrants") or "[]")
         if not entrants:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=error_embed("No Entrants", "There are no entrants to reroll."), ephemeral=True
             )
             return
         winners = random.sample(entrants, min(int(gw["winner_count"]), len(entrants)))
         await self.bot.db.finish_giveaway(giveaway_id, winners)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed(
                 f"🎉 Giveaway #{giveaway_id} Rerolled",
                 f"New winner(s): {', '.join(f'<@{w}>' for w in winners)}",
@@ -426,9 +431,10 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
     @require_staff_level(StaffLevel.MODERATOR)
     async def giveaway_list(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
         rows = await self.bot.db.list_active_giveaways(interaction.guild.id)
         if not rows:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=info_embed("Active Giveaways", "No active giveaways."), ephemeral=True
             )
             return
@@ -436,7 +442,7 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
             f"`#{r['giveaway_id']}` **{r['prize']}** — {r['winner_count']} winner(s), ends `{r['ends_at'][:19]}`"
             for r in rows
         ]
-        await interaction.response.send_message(embed=info_embed("Active Giveaways", "\n".join(lines)))
+        await interaction.followup.send(embed=info_embed("Active Giveaways", "\n".join(lines)))
 
     # ------------------------------------------------------------------
     # Reaction Roles
@@ -490,11 +496,12 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
                 embed=error_embed("Invalid Message ID", "Provide a numeric message ID."), ephemeral=True
             )
             return
+        await interaction.response.defer(ephemeral=True)
         mid = int(message_id.strip())
         await self.bot.db.add_reaction_role(
             interaction.guild.id, mid, interaction.channel.id, emoji.strip(), role.id
         )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed(
                 "Reaction Role Added",
                 f"Reacting with {emoji.strip()} on message `{mid}` will grant {role.mention}.",
@@ -512,8 +519,9 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
                 embed=error_embed("Invalid Message ID", "Provide a numeric message ID."), ephemeral=True
             )
             return
+        await interaction.response.defer(ephemeral=True)
         await self.bot.db.remove_reaction_role(interaction.guild.id, int(message_id.strip()), emoji.strip())
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("Reaction Role Removed", f"Removed {emoji.strip()} binding from `{message_id}`."),
             ephemeral=True,
         )
@@ -522,9 +530,10 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
     @require_staff_level(StaffLevel.MODERATOR)
     async def rr_list(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
         rows = await self.bot.db.list_reaction_roles(interaction.guild.id)
         if not rows:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=info_embed("Reaction Roles", "No reaction roles configured."), ephemeral=True
             )
             return
@@ -532,7 +541,7 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
             f"Msg `{r['message_id']}` | {r['emoji']} → <@&{r['role_id']}>"
             for r in rows[:25]
         ]
-        await interaction.response.send_message(embed=info_embed("Reaction Roles", "\n".join(lines)))
+        await interaction.followup.send(embed=info_embed("Reaction Roles", "\n".join(lines)))
 
 
 async def setup(bot: commands.Bot) -> None:
