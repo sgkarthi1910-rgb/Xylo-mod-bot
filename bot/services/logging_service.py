@@ -205,5 +205,13 @@ class LoggingService:
         try:
             await target.send(embed=embed)
             return True
-        except (discord.Forbidden, discord.HTTPException):
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            logger.warning(
+                "Could not DM user %s (%s) for %s in guild %s: %s",
+                target,
+                target.id,
+                action,
+                guild.id,
+                exc,
+            )
             return False
