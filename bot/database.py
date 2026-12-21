@@ -35,6 +35,8 @@ class Database:
         self._conn: Optional[aiosqlite.Connection] = None
         self._lock = asyncio.Lock()
         self._guild_config_cache: dict[int, dict[str, Any]] = {}
+        self._automod_config_cache: dict[int, dict[str, Any]] = {}
+        self._whitelist_cache: dict[tuple[int, int], bool] = {}
 
     async def connect(self) -> None:
         """Open connection, initialize schema, and apply non-destructive migrations."""
@@ -217,6 +219,10 @@ class Database:
 
     async def ensure_automod_config(self, guild_id: int) -> dict[str, Any]:
         """Return automod_configs row with decoded JSON lists."""
+        cached = self._automod_config_cache.get(guild_id)
+        if cached is not None:
+            return dict(cached)
+
         existing = await self.fetchone(
             "SELECT * FROM automod_configs WHERE guild_id = ?", (guild_id,)
         )
@@ -238,6 +244,7 @@ class Database:
                 existing[list_col] = json.loads(existing[list_col] or "[]")
             except (TypeError, json.JSONDecodeError):
                 existing[list_col] = []
+        self._automod_config_cache[guild_id] = dict(existing)
         return existing
 
     async def update_automod_config(self, guild_id: int, **fields: Any) -> dict[str, Any]:
@@ -298,6 +305,7 @@ class Database:
                 f"UPDATE automod_configs SET {assignments} WHERE guild_id = ?",
                 values,
             )
+        self._automod_config_cache.pop(guild_id, None)
         return await self.ensure_automod_config(guild_id)
 
     async def ensure_escalation_rules(self, guild_id: int) -> list[dict[str, Any]]:
@@ -426,12 +434,19 @@ class Database:
                 (guild_id, user_id),
             )
 
+        self._whitelist_cache[(guild_id, user_id)] = bool(whitelisted)
+
     async def is_member_whitelisted(self, guild_id: int, user_id: int) -> bool:
+        key = (guild_id, user_id)
+        if key in self._whitelist_cache:
+            return self._whitelist_cache[key]
         row = await self.fetchone(
             "SELECT is_whitelisted FROM members WHERE guild_id = ? AND user_id = ?",
             (guild_id, user_id),
         )
-        return bool(row and row.get("is_whitelisted"))
+        res = bool(row and row.get("is_whitelisted"))
+        self._whitelist_cache[key] = res
+        return res
 
     async def add_blocked_item(
         self,
