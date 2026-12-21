@@ -30,8 +30,9 @@ class ModerationService:
         action_name: str = "ban",
     ) -> dict[str, Any]:
         """Ban or tempban a user, notify via DM, and record case."""
+        extra: dict[str, str] = {}
         if isinstance(target, (discord.Member, discord.User)):
-            await self.logging_service.notify_member(
+            _, dm_status = await self.logging_service.notify_member_with_status(
                 guild=guild,
                 target=target,
                 action=action_name,
@@ -39,6 +40,7 @@ class ModerationService:
                 moderator_name=str(moderator),
                 duration_seconds=duration_seconds,
             )
+            extra["DM Status"] = dm_status
 
         await guild.ban(target, reason=reason, delete_message_seconds=delete_seconds)
 
@@ -50,6 +52,7 @@ class ModerationService:
             reason=reason,
             duration_seconds=duration_seconds,
             status="active",
+            extra_fields=extra or None,
         )
 
         if duration_seconds is not None:
@@ -75,7 +78,7 @@ class ModerationService:
         delete_seconds: int = 604800,
     ) -> dict[str, Any]:
         """Ban then immediately unban to purge recent messages."""
-        await self.logging_service.notify_member(
+        _, dm_status = await self.logging_service.notify_member_with_status(
             guild=guild,
             target=target,
             action="softban",
@@ -92,6 +95,7 @@ class ModerationService:
             action="softban",
             reason=reason,
             status="executed",
+            extra_fields={"DM Status": dm_status},
         )
 
     async def unban_user(
@@ -129,7 +133,7 @@ class ModerationService:
         reason: str,
     ) -> dict[str, Any]:
         """Kick a member, notify via DM, and log."""
-        await self.logging_service.notify_member(
+        _, dm_status = await self.logging_service.notify_member_with_status(
             guild=guild,
             target=target,
             action="kick",
@@ -144,6 +148,7 @@ class ModerationService:
             action="kick",
             reason=reason,
             status="executed",
+            extra_fields={"DM Status": dm_status},
         )
 
     async def timeout_member(
@@ -156,6 +161,14 @@ class ModerationService:
         action_name: str = "timeout",
     ) -> dict[str, Any]:
         """Apply a Discord communication timeout to a member."""
+        print(
+            f"[DM DEBUG] Moderation triggered | event={action_name} | "
+            f"guild_id={guild.id} | user_id={target.id}"
+        )
+        print(
+            f"[DM DEBUG] Member identified | user_id={target.id} | "
+            f"member={target} | type={type(target).__name__}"
+        )
         bounded = min(duration_seconds, MAX_TIMEOUT_SECONDS)
         until = datetime.now(timezone.utc) + timedelta(seconds=bounded)
         await target.timeout(until, reason=reason)
@@ -168,15 +181,7 @@ class ModerationService:
             reason=reason,
             duration_seconds=bounded,
             status="active",
-        )
-        await self.logging_service.notify_member(
-            guild=guild,
-            target=target,
-            action=action_name,
-            reason=reason,
-            moderator_name=str(moderator),
-            duration_seconds=bounded,
-            case_number=int(case["guild_case_number"]),
+            notify_target=True,
         )
         return case
 
@@ -245,6 +250,7 @@ class ModerationService:
             reason=reason,
             duration_seconds=duration_seconds,
             status="active",
+            notify_target=True,
         )
 
         if duration_seconds is not None:
@@ -259,13 +265,4 @@ class ModerationService:
                 case_id=int(case["guild_case_number"]),
             )
 
-        await self.logging_service.notify_member(
-            guild=guild,
-            target=target,
-            action=action_name,
-            reason=reason,
-            moderator_name=str(moderator),
-            duration_seconds=duration_seconds,
-            case_number=int(case["guild_case_number"]),
-        )
         return case

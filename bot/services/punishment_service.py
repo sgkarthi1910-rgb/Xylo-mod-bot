@@ -101,6 +101,8 @@ class PunishmentService:
                 severity=severity,
                 confidence=confidence,
                 evidence=evidence,
+                notify_target=message_deleted,
+                detected_content=", ".join(detected_terms[:15]) if detected_terms else None,
             )
 
         key = (guild.id, member.id)
@@ -148,6 +150,11 @@ class PunishmentService:
             active_warns = await self.db.get_warnings(guild.id, member.id, active_only=True)
             applied_warns = violation_count if action == "warn" else 0
             warn_count = len(active_warns) + applied_warns
+            print(
+                f"[DM DEBUG] Warning calculated | user_id={member.id} | rule={rule_name} | "
+                f"score={new_score:.1f} | violation_count={violation_count} | "
+                f"total_warnings={warn_count} | action={action}"
+            )
             extra: dict[str, str] = {
                 "Violation Score": f"{new_score:.1f}",
                 "Total Violations": str(violation_count),
@@ -176,6 +183,9 @@ class PunishmentService:
                         exc,
                     )
                     action = "warn"
+                    warn_count = len(active_warns) + violation_count
+                    extra["Warning Count"] = str(warn_count)
+                    extra["Warnings Applied"] = str(violation_count)
                 else:
                     case = await self.logging_service.log_action(
                         guild=guild,
@@ -192,7 +202,7 @@ class PunishmentService:
                         extra_fields=extra,
                         notify_target=True,
                         detected_content=detected_summary,
-                        warnings_applied=violation_count,
+                        warnings_applied=warn_count,
                     )
                     return case
 
@@ -211,7 +221,7 @@ class PunishmentService:
                     extra_fields=extra,
                     notify_target=True,
                     detected_content=detected_summary,
-                    warnings_applied=violation_count,
+                    warnings_applied=warn_count,
                 )
                 for idx in range(violation_count):
                     term_note = (
@@ -228,9 +238,16 @@ class PunishmentService:
                 return case
 
             if action == "kick":
-                await self.logging_service.notify_member(
-                    guild, member, "automod_kick", reason, str(bot_user)
+                _, dm_status = await self.logging_service.notify_member_with_status(
+                    guild=guild,
+                    target=member,
+                    action="automod_kick",
+                    reason=reason,
+                    moderator_name=str(bot_user),
+                    detected_content=detected_summary,
+                    warnings_applied=warn_count,
                 )
+                extra["DM Status"] = dm_status
                 try:
                     await member.kick(reason=reason)
                 except discord.HTTPException as exc:
@@ -252,9 +269,16 @@ class PunishmentService:
                 )
 
             if action == "ban":
-                await self.logging_service.notify_member(
-                    guild, member, "automod_ban", reason, str(bot_user)
+                _, dm_status = await self.logging_service.notify_member_with_status(
+                    guild=guild,
+                    target=member,
+                    action="automod_ban",
+                    reason=reason,
+                    moderator_name=str(bot_user),
+                    detected_content=detected_summary,
+                    warnings_applied=warn_count,
                 )
+                extra["DM Status"] = dm_status
                 try:
                     await guild.ban(member, reason=reason, delete_message_seconds=86400)
                 except discord.HTTPException as exc:

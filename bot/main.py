@@ -73,7 +73,7 @@ class ModerationBot(commands.Bot):
         self.config = config
         self.logger = logging.getLogger("modbot")
         self.db = Database(config.database_path)
-        self.logging_service = LoggingService(self.db)
+        self.logging_service = LoggingService(self.db, bot=self)
         self.mod_service = ModerationService(self.db, self.logging_service)
         self.punishment_service = PunishmentService(self.db, self.logging_service)
         self.automod_service = AutoModService()

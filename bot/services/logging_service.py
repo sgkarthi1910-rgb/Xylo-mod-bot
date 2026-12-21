@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import traceback
 from typing import Any, Optional, Union
 
 import discord
@@ -13,11 +14,86 @@ from utils.embeds import case_embed, dm_punishment_embed
 logger = logging.getLogger("modbot.logging")
 
 
+async def send_moderation_dm(
+    member: Union[discord.Member, discord.User],
+    embed: discord.Embed,
+) -> dict[str, Any]:
+    """Centralized, reusable asynchronous DM notification function."""
+    user_id = getattr(member, "id", None)
+    print(f"[DM DEBUG] Starting DM delivery | user_id={user_id} | recipient_type={type(member).__name__}")
+    try:
+        if not isinstance(member, (discord.Member, discord.User)):
+            raise TypeError(f"Invalid Discord member object: {type(member).__name__}")
+        if not isinstance(embed, discord.Embed):
+            raise TypeError(f"Invalid Discord embed object: {type(embed).__name__}")
+
+        message = await member.send(embed=embed)
+        print(
+            f"[DM DEBUG] DM delivery completed | user_id={member.id} | "
+            f"success=True | message_id={message.id}"
+        )
+        return {
+            "success": True,
+            "message_id": message.id,
+            "error": None,
+        }
+
+    except discord.Forbidden as error:
+        logger.warning("DM_FORBIDDEN for user %s: %s", user_id, error)
+        print(
+            f"[DM DEBUG] DM delivery completed | user_id={user_id} | "
+            f"success=False | error=DM_FORBIDDEN ({error})"
+        )
+        return {
+            "success": False,
+            "message_id": None,
+            "error": "DM_FORBIDDEN",
+        }
+
+    except discord.NotFound as error:
+        logger.warning("USER_NOT_FOUND for user %s: %s", user_id, error)
+        print(
+            f"[DM DEBUG] DM delivery completed | user_id={user_id} | "
+            f"success=False | error=USER_NOT_FOUND ({error})"
+        )
+        return {
+            "success": False,
+            "message_id": None,
+            "error": "USER_NOT_FOUND",
+        }
+
+    except discord.HTTPException as error:
+        logger.warning("DISCORD_HTTP_ERROR for user %s: %s", user_id, error)
+        print(
+            f"[DM DEBUG] DM delivery completed | user_id={user_id} | "
+            f"success=False | error=DISCORD_HTTP_ERROR: {error}"
+        )
+        return {
+            "success": False,
+            "message_id": None,
+            "error": f"DISCORD_HTTP_ERROR: {error}",
+        }
+
+    except Exception as error:
+        tb = traceback.format_exc()
+        logger.exception("UNEXPECTED_ERROR sending DM to user %s: %s", user_id, error)
+        print(
+            f"[DM DEBUG] DM delivery completed | user_id={user_id} | "
+            f"success=False | error=UNEXPECTED_ERROR: {error}\n{tb}"
+        )
+        return {
+            "success": False,
+            "message_id": None,
+            "error": f"UNEXPECTED_ERROR: {error}",
+        }
+
+
 class LoggingService:
     """Handles persistent case creation, multi-channel Discord logging, and DMs."""
 
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, bot: Optional[discord.Client] = None) -> None:
         self.db = db
+        self.bot = bot
 
     @staticmethod
     def _select_log_channel_id(
@@ -95,7 +171,7 @@ class LoggingService:
 
         fields = dict(extra_fields or {})
         dm_status: Optional[str] = None
-        if notify_target and not isinstance(target, discord.Object):
+        if notify_target:
             _, dm_status = await self.notify_member_with_status(
                 guild=guild,
                 target=target,
@@ -198,6 +274,43 @@ class LoggingService:
             except discord.HTTPException as exc:
                 logger.debug("Could not edit log message %s: %s", log_message_id, exc)
 
+    async def _resolve_dm_recipient(
+        self,
+        guild: discord.Guild,
+        target: Union[discord.Member, discord.User, discord.Object],
+    ) -> Optional[Union[discord.Member, discord.User]]:
+        """Resolve target to a valid discord.Member or discord.User for DM delivery."""
+        if isinstance(target, (discord.Member, discord.User)):
+            return target
+
+        target_id = getattr(target, "id", None)
+        if target_id is None:
+            return None
+
+        member = guild.get_member(int(target_id))
+        if isinstance(member, discord.Member):
+            return member
+
+        try:
+            fetched_member = await guild.fetch_member(int(target_id))
+            if isinstance(fetched_member, discord.Member):
+                return fetched_member
+        except discord.HTTPException:
+            pass
+
+        if self.bot is not None:
+            user = self.bot.get_user(int(target_id))
+            if isinstance(user, discord.User):
+                return user
+            try:
+                fetched_user = await self.bot.fetch_user(int(target_id))
+                if isinstance(fetched_user, discord.User):
+                    return fetched_user
+            except discord.HTTPException:
+                pass
+
+        return None
+
     async def notify_member_with_status(
         self,
         guild: discord.Guild,
@@ -210,23 +323,30 @@ class LoggingService:
         detected_content: Optional[str] = None,
         warnings_applied: Optional[int] = None,
     ) -> tuple[bool, str]:
-        """Attempt DM delivery and return (delivered, modlog_status_label)."""
+        """Attempt DM delivery via centralized send_moderation_dm and return (delivered, status_label)."""
         if getattr(target, "bot", False):
             return False, "DM FAILED — Bot account"
 
         guild_config = await self.db.ensure_guild_config(guild.id)
         if not guild_config.get("dm_notifications", 1):
+            print(
+                f"[DM DEBUG] DM skipped | user_id={getattr(target, 'id', None)} | "
+                f"guild_id={guild.id} | reason=DISABLED_IN_CONFIG"
+            )
             return False, "DM FAILED — Disabled in server config"
 
-        recipient: Any = target
-        if not hasattr(recipient, "send"):
-            member = guild.get_member(target.id)
-            if member is not None:
-                recipient = member
-            else:
-                return False, "DM FAILED — User DMs unavailable"
+        recipient = await self._resolve_dm_recipient(guild, target)
+        if recipient is None:
+            print(
+                f"[DM DEBUG] DM failed | user_id={getattr(target, 'id', None)} | "
+                f"guild_id={guild.id} | error=USER_NOT_RESOLVED"
+            )
+            return False, "DM FAILED — User DMs unavailable"
 
-        target_mention = getattr(recipient, "mention", f"<@{target.id}>")
+        if getattr(recipient, "bot", False):
+            return False, "DM FAILED — Bot account"
+
+        target_mention = getattr(recipient, "mention", f"<@{recipient.id}>")
         embed = dm_punishment_embed(
             guild_name=guild.name,
             action=action,
@@ -238,27 +358,16 @@ class LoggingService:
             detected_content=detected_content,
             warnings_applied=warnings_applied,
         )
-        try:
-            await recipient.send(embed=embed)
+        result = await send_moderation_dm(recipient, embed)
+        if result["success"]:
             return True, "DM SENT"
-        except (discord.Forbidden, discord.NotFound) as exc:
-            logger.warning(
-                "DM FAILED (User DMs unavailable) for %s (%s) in guild %s: %s",
-                recipient,
-                target.id,
-                guild.id,
-                exc,
-            )
+
+        err = str(result.get("error") or "UNKNOWN_ERROR")
+        if err in {"DM_FORBIDDEN", "USER_NOT_FOUND"}:
             return False, "DM FAILED — User DMs unavailable"
-        except discord.HTTPException as exc:
-            logger.warning(
-                "DM FAILED (Discord API error) for %s (%s) in guild %s: %s",
-                recipient,
-                target.id,
-                guild.id,
-                exc,
-            )
+        if err.startswith("DISCORD_HTTP_ERROR"):
             return False, "DM FAILED — Discord API error"
+        return False, f"DM FAILED — {err}"
 
     async def notify_member(
         self,

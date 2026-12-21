@@ -8,6 +8,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from services.logging_service import send_moderation_dm
 from utils.checks import require_staff_level
 from utils.converters import sanitize_reason
 from utils.embeds import (
@@ -49,6 +50,20 @@ class WarningsCog(commands.Cog, name="Warning Management"):
             return
 
         clean_reason = sanitize_reason(reason)
+        print(
+            f"[DM DEBUG] Moderation triggered | event=manual_warn | "
+            f"guild_id={interaction.guild.id} | moderator_id={interaction.user.id}"
+        )
+        print(
+            f"[DM DEBUG] Member identified | user_id={member.id} | "
+            f"member={member} | type={type(member).__name__}"
+        )
+        existing_active = await self.bot.db.get_warnings(interaction.guild.id, member.id, active_only=True)
+        total_warnings = len(existing_active) + 1
+        print(
+            f"[DM DEBUG] Warning calculated | user_id={member.id} | "
+            f"total_warnings={total_warnings}"
+        )
         case = await self.bot.logging_service.log_action(
             guild=interaction.guild,
             moderator=interaction.user,
@@ -56,7 +71,7 @@ class WarningsCog(commands.Cog, name="Warning Management"):
             action="warn",
             reason=clean_reason,
             notify_target=True,
-            warnings_applied=1,
+            warnings_applied=total_warnings,
         )
         warn = await self.bot.db.add_warning(
             guild_id=interaction.guild.id,
@@ -268,6 +283,72 @@ class WarningsCog(commands.Cog, name="Warning Management"):
 
         view = PaginationView(interaction.user.id, rows, page_size=5, embed_builder=build_page)
         await interaction.followup.send(embed=view.build_current_embed(), view=view)
+
+    @app_commands.command(
+        name="testdm",
+        description="Owner-only diagnostic command to test DM delivery to a member.",
+    )
+    @app_commands.describe(member="Member to send a diagnostic test DM to")
+    async def testdm(self, interaction: discord.Interaction, member: discord.Member) -> None:
+        if not await self.bot.is_owner(interaction.user):
+            await interaction.response.send_message(
+                embed=error_embed(
+                    "Access Denied",
+                    "This diagnostic command is restricted to the bot owner.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        guild_name = interaction.guild.name if interaction.guild else "Direct Message"
+        print(
+            f"[DM DEBUG] Moderation triggered | event=testdm | "
+            f"guild_id={interaction.guild.id if interaction.guild else None} | "
+            f"invoker_id={interaction.user.id}"
+        )
+        print(
+            f"[DM DEBUG] Member identified | user_id={member.id} | "
+            f"member={member} | type={type(member).__name__}"
+        )
+
+        test_embed = info_embed(
+            "DM Diagnostic Test",
+            f"This is a diagnostic test DM from **{guild_name}**.\n"
+            "No moderation warning or penalty was issued.",
+        )
+        result = await send_moderation_dm(member, test_embed)
+
+        if result["success"]:
+            self.bot.logger.info(
+                "/testdm succeeded for user %s (%s), message_id=%s",
+                member,
+                member.id,
+                result["message_id"],
+            )
+            await interaction.followup.send(
+                embed=success_embed(
+                    "Test DM Delivered",
+                    f"Discord accepted the test DM for **{member}** (`{member.id}`).\n"
+                    f"**Message ID:** `{result['message_id']}`",
+                ),
+                ephemeral=True,
+            )
+        else:
+            self.bot.logger.warning(
+                "/testdm failed for user %s (%s): %s",
+                member,
+                member.id,
+                result["error"],
+            )
+            await interaction.followup.send(
+                embed=error_embed(
+                    "Test DM Failed",
+                    f"Could not deliver test DM to **{member}** (`{member.id}`).\n"
+                    f"**Failure Reason:** `{result['error']}`",
+                ),
+                ephemeral=True,
+            )
 
 
 async def setup(bot: commands.Bot) -> None:

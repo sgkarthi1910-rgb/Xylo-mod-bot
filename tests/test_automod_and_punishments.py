@@ -367,8 +367,9 @@ async def test_dm_delivery_and_failure_statuses_across_automod_and_manual_warn(t
         msg1.delete.assert_awaited_once()
         member.send.assert_awaited_once()
         dm_embed = member.send.call_args.kwargs["embed"]
-        assert "SERVER MODERATION NOTICE" in dm_embed.title
-        assert any(f.name == "Detected Content" and "word1" in f.value for f in dm_embed.fields)
+        assert "MODERATION WARNING" in dm_embed.title
+        assert any(f.name == "Detected words" and "word1" in f.value for f in dm_embed.fields)
+        assert any(f.name == "Warnings" for f in dm_embed.fields)
         log_embed = modlog_ch.send.call_args_list[-1].kwargs["embed"]
         assert any(f.name == "DM Status" and f.value == "DM SENT" for f in log_embed.fields)
 
@@ -416,5 +417,37 @@ async def test_dm_delivery_and_failure_statuses_across_automod_and_manual_warn(t
         msg_closed.delete.assert_awaited_once()
         fail_embed = modlog_ch.send.call_args_list[-1].kwargs["embed"]
         assert any(f.name == "DM Status" and "DM FAILED — User DMs unavailable" in f.value for f in fail_embed.fields)
+
+        # TEST D: /testdm owner-only diagnostic command
+        member.send = AsyncMock(return_value=SimpleNamespace(id=888001))
+        bot.is_owner = AsyncMock(return_value=False)
+        ix_non_owner = MagicMock(spec=discord.Interaction)
+        ix_non_owner.guild = guild
+        ix_non_owner.user = member
+        ix_non_owner.response = MagicMock()
+        ix_non_owner.response.send_message = AsyncMock()
+        await warn_cog.testdm.callback(warn_cog, ix_non_owner, member)
+        ix_non_owner.response.send_message.assert_awaited_once()
+        assert member.send.await_count == 0
+
+        bot.is_owner = AsyncMock(return_value=True)
+        ix_owner = MagicMock(spec=discord.Interaction)
+        ix_owner.guild = guild
+        ix_owner.user = leader
+        ix_owner.response = MagicMock()
+        ix_owner.response.defer = AsyncMock()
+        ix_owner.followup = MagicMock()
+        ix_owner.followup.send = AsyncMock()
+        warns_before = await bot.db.get_warnings(guild.id, member.id, active_only=True)
+        await warn_cog.testdm.callback(warn_cog, ix_owner, member)
+        member.send.assert_awaited_once()
+        warns_after = await bot.db.get_warnings(guild.id, member.id, active_only=True)
+        assert len(warns_after) == len(warns_before)
+
+        # TEST: send_moderation_dm rejects non-member/non-user objects cleanly
+        from services.logging_service import send_moderation_dm
+        bad_res = await send_moderation_dm(general_ch, dm_embed)  # type: ignore[arg-type]
+        assert bad_res["success"] is False
+        assert "UNEXPECTED_ERROR" in str(bad_res["error"])
     finally:
         await bot.close()

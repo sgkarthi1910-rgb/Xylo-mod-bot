@@ -82,9 +82,9 @@ async def test_all_82_commands_execute_and_enforce_hierarchy(tmp_path: Path) -> 
         await bot.load_extension(ext)
     bot._connection.user = SimpleNamespace(id=999999, name="ModBot")
 
-    # Verify inventory: 62 top-level
+    # Verify inventory: 63 top-level
     top_cmds = bot.tree.get_commands()
-    assert len(top_cmds) == 62
+    assert len(top_cmds) == 63
 
     leader_role = _Role(101, "Leader", 90)
     mod_role = _Role(102, "Moderator", 40)
@@ -372,7 +372,11 @@ async def test_all_82_commands_execute_and_enforce_hierarchy(tmp_path: Path) -> 
                 "/modlogs retention",
             })
 
-            assert len(executed) == 82, f"Missing: {82 - len(executed)}"
+            bot.is_owner = AsyncMock(return_value=True)
+            await warn_cog.testdm.callback(warn_cog, _make_interaction(guild, leader, channel), target)
+            executed.add("/testdm")
+
+            assert len(executed) == 83, f"Missing: {83 - len(executed)}"
 
             # Verify role hierarchy & permission enforcement: ordinary member blocked by @require_staff_level
             ix_unauth = _make_interaction(guild, ordinary_member, channel)

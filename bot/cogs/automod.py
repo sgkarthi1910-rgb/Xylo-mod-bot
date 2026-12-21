@@ -109,6 +109,17 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         if match is None:
             return
 
+        member = message.author
+        print(
+            f"[DM DEBUG] Moderation triggered | event=automod_{match.rule_name} | "
+            f"guild_id={message.guild.id} | channel_id={message.channel.id} | "
+            f"message_id={message.id} | violations={match.violation_count}"
+        )
+        print(
+            f"[DM DEBUG] Member identified | user_id={member.id} | "
+            f"member={member} | type={type(member).__name__}"
+        )
+
         deleted = False
         if match.delete_message:
             try:
@@ -126,7 +137,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         if match.rule_name == "bad_words":
             try:
                 await message.channel.send(
-                    f"⚠️ {message.author.mention}, your message was removed — {match.details}",
+                    f"⚠️ {member.mention}, your message was removed — {match.details}",
                     delete_after=8.0,
                 )
             except discord.HTTPException as exc:
@@ -140,7 +151,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         if config.get("auto_escalation", 1) and self.bot.user:
             await self.bot.punishment_service.apply_automod_escalation(
                 guild=message.guild,
-                member=message.author,
+                member=member,
                 bot_user=self.bot.user,
                 rule_name=match.rule_name,
                 details=match.details,
@@ -155,7 +166,16 @@ class AutoModCog(commands.Cog, name="AutoMod"):
                 message_deleted=deleted,
             )
         elif self.bot.user:
-            extra = {"Total Violations": str(match.violation_count)}
+            active_warns = await self.bot.db.get_warnings(message.guild.id, member.id, active_only=True)
+            total_warnings = len(active_warns) + match.violation_count
+            print(
+                f"[DM DEBUG] Warning calculated | user_id={member.id} | "
+                f"rule={match.rule_name} | total_warnings={total_warnings} | auto_escalation=0"
+            )
+            extra = {
+                "Total Violations": str(match.violation_count),
+                "Warning Count": str(total_warnings),
+            }
             if match.detected_terms:
                 extra["Detected Terms"] = "\n".join(f"- {t}" for t in match.detected_terms[:15])
             if deleted:
@@ -164,7 +184,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
             await self.bot.logging_service.log_action(
                 guild=message.guild,
                 moderator=self.bot.user,
-                target=message.author,
+                target=member,
                 action=f"automod_{match.rule_name}",
                 reason=match.details,
                 channel=message.channel,
@@ -175,7 +195,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
                 extra_fields=extra,
                 notify_target=True,
                 detected_content=detected_summary,
-                warnings_applied=match.violation_count,
+                warnings_applied=total_warnings,
             )
 
     @commands.Cog.listener()

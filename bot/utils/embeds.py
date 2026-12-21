@@ -110,12 +110,11 @@ def dm_punishment_embed(
     now = datetime.now(timezone.utc)
     greeting = f"Hello {target_mention}," if target_mention else "Hello,"
     embed = discord.Embed(
-        title="⚠️ SERVER MODERATION NOTICE",
+        title="⚠️ MODERATION WARNING",
         description=(
             f"{greeting}\n\n"
-            "Your recent activity has violated our server rules.\n"
-            "Please review the server rules and avoid repeating this behaviour. "
-            "Repeated violations may result in additional moderation actions."
+            "Your recent activity violated the server rules.\n\n"
+            "Please follow the server rules to avoid further moderation actions."
         ),
         color=COLOR_WARNING,
         timestamp=now,
@@ -125,9 +124,9 @@ def dm_punishment_embed(
     embed.add_field(name="Moderator", value=moderator_name[:256], inline=True)
     embed.add_field(name="Reason", value=(reason or "No reason provided.")[:1024], inline=False)
     if detected_content:
-        embed.add_field(name="Detected Content", value=detected_content[:1024], inline=False)
+        embed.add_field(name="Detected words", value=detected_content[:1024], inline=False)
     if warnings_applied is not None:
-        embed.add_field(name="Warnings Applied", value=str(warnings_applied), inline=True)
+        embed.add_field(name="Warnings", value=str(warnings_applied), inline=True)
     if duration_seconds is not None:
         embed.add_field(name="Duration", value=format_duration(duration_seconds), inline=True)
     embed.add_field(name="Date", value=f"<t:{int(now.timestamp())}:F>", inline=True)
