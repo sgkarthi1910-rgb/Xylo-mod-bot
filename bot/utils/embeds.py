@@ -102,20 +102,40 @@ def dm_punishment_embed(
     moderator_name: str,
     duration_seconds: Optional[int] = None,
     case_number: Optional[int] = None,
+    target_mention: Optional[str] = None,
+    detected_content: Optional[str] = None,
+    warnings_applied: Optional[int] = None,
 ) -> discord.Embed:
-    """Build a member notification DM embed."""
+    """Build a professional moderation notice DM embed."""
+    now = datetime.now(timezone.utc)
+    greeting = f"Hello {target_mention}," if target_mention else "Hello,"
     embed = discord.Embed(
-        title=f"Moderation Notice — {guild_name}",
-        description=f"You have received a **{action.replace('_', ' ').title()}**.",
+        title="⚠️ SERVER MODERATION NOTICE",
+        description=(
+            f"{greeting}\n\n"
+            "Your recent activity has violated our server rules.\n"
+            "Please review the server rules and avoid repeating this behaviour. "
+            "Repeated violations may result in additional moderation actions."
+        ),
         color=COLOR_WARNING,
-        timestamp=datetime.now(timezone.utc),
+        timestamp=now,
     )
+    embed.add_field(name="Server", value=guild_name[:256], inline=True)
+    embed.add_field(name="Action", value=action.replace("_", " ").title(), inline=True)
+    embed.add_field(name="Moderator", value=moderator_name[:256], inline=True)
     embed.add_field(name="Reason", value=(reason or "No reason provided.")[:1024], inline=False)
-    embed.add_field(name="Moderator", value=moderator_name, inline=True)
+    if detected_content:
+        embed.add_field(name="Detected Content", value=detected_content[:1024], inline=False)
+    if warnings_applied is not None:
+        embed.add_field(name="Warnings Applied", value=str(warnings_applied), inline=True)
     if duration_seconds is not None:
         embed.add_field(name="Duration", value=format_duration(duration_seconds), inline=True)
+    embed.add_field(name="Date", value=f"<t:{int(now.timestamp())}:F>", inline=True)
+
+    footer_text = "This is an automated moderation notification."
     if case_number is not None:
-        embed.set_footer(text=f"Case #{case_number}")
+        footer_text = f"Case #{case_number} | {footer_text}"
+    embed.set_footer(text=footer_text)
     return embed
 
 

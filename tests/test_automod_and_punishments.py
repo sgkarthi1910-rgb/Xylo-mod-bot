@@ -275,3 +275,146 @@ async def test_blacklist_multiword_paragraph_and_warning_counts(tmp_path: Path) 
         assert len(warns2) == 3
     finally:
         await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_dm_delivery_and_failure_statuses_across_automod_and_manual_warn(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    import discord
+
+    bot_cfg = BotConfig(
+        discord_token="dummy",
+        dev_guild_id=None,
+        database_path=tmp_path / "dm_test.db",
+        log_level=20,
+        log_file=tmp_path / "dm_test.log",
+        default_role_ids={},
+    )
+    bot = ModerationBot(bot_cfg)
+    await bot.db.connect()
+    try:
+        for ext in COGS:
+            await bot.load_extension(ext)
+        bot._connection.user = SimpleNamespace(id=999, name="ModBot")
+
+        modlog_ch = MagicMock(spec=discord.TextChannel)
+        modlog_ch.id = 9100
+        modlog_ch.send = AsyncMock(return_value=SimpleNamespace(id=777100))
+
+        general_ch = MagicMock(spec=discord.TextChannel)
+        general_ch.id = 9101
+        general_ch.name = "general"
+        general_ch.send = AsyncMock()
+
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = 10
+        guild.name = "DM Guild"
+        guild.owner_id = 1
+        guild.get_channel = MagicMock(side_effect=lambda cid: modlog_ch if cid == 9100 else general_ch)
+
+        class _Role:
+            def __init__(self, pos: int) -> None:
+                self.position = pos
+            def __ge__(self, other: "_Role") -> bool:
+                return self.position >= other.position
+
+        guild.me = MagicMock(spec=discord.Member)
+        guild.me.id = 999
+        guild.me.top_role = _Role(50)
+
+        leader = MagicMock(spec=discord.Member)
+        leader.id = 1
+        leader.display_name = "Leader"
+        leader.name = "Leader"
+        leader.bot = False
+        leader.roles = []
+        leader.guild = guild
+        leader.guild_permissions = discord.Permissions.all()
+        leader.top_role = _Role(99)
+
+        member = MagicMock(spec=discord.Member)
+        member.id = 55
+        member.display_name = "User55"
+        member.name = "User55"
+        member.mention = "<@55>"
+        member.bot = False
+        member.roles = []
+        member.guild = guild
+        member.guild_permissions = discord.Permissions.none()
+        member.top_role = _Role(1)
+        member.send = AsyncMock()
+        member.timeout = AsyncMock()
+
+        await bot.db.update_guild_config(10, mod_log_channel_id=9100, dm_notifications=1)
+        await bot.db.update_automod_config(10, bad_words_list=["word1", "word2"], spam_threshold=3, spam_window_seconds=5)
+
+        am_cog = bot.get_cog("AutoMod")
+        warn_cog = bot.get_cog("Warning Management")
+
+        # TEST 1 & 2: Single and multiple blacklisted words -> message deleted, DM SENT, modlog has DM SENT
+        msg1 = MagicMock(spec=discord.Message)
+        msg1.id = 101
+        msg1.guild = guild
+        msg1.channel = general_ch
+        msg1.author = member
+        msg1.content = "word1 and word2"
+        msg1.mentions = []
+        msg1.role_mentions = []
+        msg1.mention_everyone = False
+        msg1.delete = AsyncMock()
+        await am_cog.on_message(msg1)
+        msg1.delete.assert_awaited_once()
+        member.send.assert_awaited_once()
+        dm_embed = member.send.call_args.kwargs["embed"]
+        assert "SERVER MODERATION NOTICE" in dm_embed.title
+        assert any(f.name == "Detected Content" and "word1" in f.value for f in dm_embed.fields)
+        log_embed = modlog_ch.send.call_args_list[-1].kwargs["embed"]
+        assert any(f.name == "DM Status" and f.value == "DM SENT" for f in log_embed.fields)
+
+        # TEST 3: Anti-spam -> moderation action + DM
+        for idx in range(3):
+            sp = MagicMock(spec=discord.Message)
+            sp.id = 200 + idx
+            sp.guild = guild
+            sp.channel = general_ch
+            sp.author = member
+            sp.content = f"spam {idx}"
+            sp.mentions = []
+            sp.role_mentions = []
+            sp.mention_everyone = False
+            sp.delete = AsyncMock()
+            await am_cog.on_message(sp)
+        assert member.send.await_count >= 2
+
+        # TEST 4: Manual /warn -> DM received
+        ix = MagicMock(spec=discord.Interaction)
+        ix.guild = guild
+        ix.user = leader
+        ix.channel = general_ch
+        ix.response = MagicMock()
+        ix.response.defer = AsyncMock()
+        ix.followup = MagicMock()
+        ix.followup.send = AsyncMock()
+        prev_sends = member.send.await_count
+        await warn_cog.warn.callback(warn_cog, ix, member, "Manual rule violation")
+        assert member.send.await_count == prev_sends + 1
+
+        # TEST 5: DMs disabled (Forbidden) -> moderation still works, modlog reports DM FAILED
+        member.send = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "Cannot send messages to this user"))
+        msg_closed = MagicMock(spec=discord.Message)
+        msg_closed.id = 301
+        msg_closed.guild = guild
+        msg_closed.channel = general_ch
+        msg_closed.author = member
+        msg_closed.content = "word1"
+        msg_closed.mentions = []
+        msg_closed.role_mentions = []
+        msg_closed.mention_everyone = False
+        msg_closed.delete = AsyncMock()
+        await am_cog.on_message(msg_closed)
+        msg_closed.delete.assert_awaited_once()
+        fail_embed = modlog_ch.send.call_args_list[-1].kwargs["embed"]
+        assert any(f.name == "DM Status" and "DM FAILED — User DMs unavailable" in f.value for f in fail_embed.fields)
+    finally:
+        await bot.close()

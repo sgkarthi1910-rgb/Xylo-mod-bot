@@ -62,8 +62,11 @@ class LoggingService:
         confidence: Optional[float] = None,
         evidence: Optional[str] = None,
         extra_fields: Optional[dict[str, str]] = None,
+        notify_target: bool = False,
+        detected_content: Optional[str] = None,
+        warnings_applied: Optional[int] = None,
     ) -> dict[str, Any]:
-        """Record a moderation case in SQLite and dispatch it to the appropriate log channel."""
+        """Record a moderation case in SQLite, optionally DM the user, and dispatch modlog embed."""
         target_name = getattr(target, "display_name", None) or getattr(
             target, "name", f"User {target.id}"
         )
@@ -90,6 +93,22 @@ class LoggingService:
             evidence=evidence,
         )
 
+        fields = dict(extra_fields or {})
+        dm_status: Optional[str] = None
+        if notify_target and not isinstance(target, discord.Object):
+            _, dm_status = await self.notify_member_with_status(
+                guild=guild,
+                target=target,
+                action=action,
+                reason=reason,
+                moderator_name=str(mod_name),
+                duration_seconds=duration_seconds,
+                case_number=int(case["guild_case_number"]),
+                detected_content=detected_content,
+                warnings_applied=warnings_applied,
+            )
+            fields["DM Status"] = dm_status
+
         act_lower = action.lower()
         if is_automod or act_lower.startswith("automod_"):
             act_category = "automod"
@@ -97,6 +116,10 @@ class LoggingService:
             act_category = "security"
         else:
             act_category = "moderation"
+
+        meta_text = evidence or ""
+        if dm_status:
+            meta_text = f"{meta_text} | {dm_status}".strip(" |")
 
         await self.db.record_activity_log(
             guild_id=guild.id,
@@ -106,7 +129,7 @@ class LoggingService:
             target_id=target.id,
             channel_id=channel.id if channel else None,
             after_state=f"Case #{case['guild_case_number']} | {reason}",
-            evidence_metadata=evidence,
+            evidence_metadata=meta_text or None,
         )
 
         guild_config = await self.db.ensure_guild_config(guild.id)
@@ -116,9 +139,8 @@ class LoggingService:
             log_channel = guild.get_channel(int(log_channel_id))
             if isinstance(log_channel, discord.TextChannel):
                 embed = case_embed(case)
-                if extra_fields:
-                    for name, val in extra_fields.items():
-                        embed.add_field(name=name, value=val, inline=True)
+                for name, val in fields.items():
+                    embed.add_field(name=name, value=str(val)[:1024], inline=True)
                 try:
                     msg = await log_channel.send(embed=embed)
                     await self.db.set_case_log_message(
@@ -176,6 +198,68 @@ class LoggingService:
             except discord.HTTPException as exc:
                 logger.debug("Could not edit log message %s: %s", log_message_id, exc)
 
+    async def notify_member_with_status(
+        self,
+        guild: discord.Guild,
+        target: Union[discord.Member, discord.User, discord.Object],
+        action: str,
+        reason: str,
+        moderator_name: str,
+        duration_seconds: Optional[int] = None,
+        case_number: Optional[int] = None,
+        detected_content: Optional[str] = None,
+        warnings_applied: Optional[int] = None,
+    ) -> tuple[bool, str]:
+        """Attempt DM delivery and return (delivered, modlog_status_label)."""
+        if getattr(target, "bot", False):
+            return False, "DM FAILED — Bot account"
+
+        guild_config = await self.db.ensure_guild_config(guild.id)
+        if not guild_config.get("dm_notifications", 1):
+            return False, "DM FAILED — Disabled in server config"
+
+        recipient: Any = target
+        if not hasattr(recipient, "send"):
+            member = guild.get_member(target.id)
+            if member is not None:
+                recipient = member
+            else:
+                return False, "DM FAILED — User DMs unavailable"
+
+        target_mention = getattr(recipient, "mention", f"<@{target.id}>")
+        embed = dm_punishment_embed(
+            guild_name=guild.name,
+            action=action,
+            reason=reason,
+            moderator_name=moderator_name,
+            duration_seconds=duration_seconds,
+            case_number=case_number,
+            target_mention=target_mention,
+            detected_content=detected_content,
+            warnings_applied=warnings_applied,
+        )
+        try:
+            await recipient.send(embed=embed)
+            return True, "DM SENT"
+        except (discord.Forbidden, discord.NotFound) as exc:
+            logger.warning(
+                "DM FAILED (User DMs unavailable) for %s (%s) in guild %s: %s",
+                recipient,
+                target.id,
+                guild.id,
+                exc,
+            )
+            return False, "DM FAILED — User DMs unavailable"
+        except discord.HTTPException as exc:
+            logger.warning(
+                "DM FAILED (Discord API error) for %s (%s) in guild %s: %s",
+                recipient,
+                target.id,
+                guild.id,
+                exc,
+            )
+            return False, "DM FAILED — Discord API error"
+
     async def notify_member(
         self,
         guild: discord.Guild,
@@ -185,47 +269,19 @@ class LoggingService:
         moderator_name: str,
         duration_seconds: Optional[int] = None,
         case_number: Optional[int] = None,
+        detected_content: Optional[str] = None,
+        warnings_applied: Optional[int] = None,
     ) -> bool:
         """Send a DM notification to the target user if enabled and DMs are open."""
-        if getattr(target, "bot", False):
-            return False
-
-        guild_config = await self.db.ensure_guild_config(guild.id)
-        if not guild_config.get("dm_notifications", 1):
-            return False
-
-        embed = dm_punishment_embed(
-            guild_name=guild.name,
+        delivered, _ = await self.notify_member_with_status(
+            guild=guild,
+            target=target,
             action=action,
             reason=reason,
             moderator_name=moderator_name,
             duration_seconds=duration_seconds,
             case_number=case_number,
+            detected_content=detected_content,
+            warnings_applied=warnings_applied,
         )
-        try:
-            await target.send(embed=embed)
-            return True
-        except discord.HTTPException as exc:
-            logger.warning(
-                "Could not DM embed to user %s (%s) for %s in guild %s: %s",
-                target,
-                target.id,
-                action,
-                guild.id,
-                exc,
-            )
-            try:
-                await target.send(
-                    f"⚠️ **Moderation Notice — {guild.name}**\n"
-                    f"**Action:** {action.replace('_', ' ').title()}\n"
-                    f"**Reason:** {reason[:1500]}"
-                )
-                return True
-            except discord.HTTPException as exc2:
-                logger.warning(
-                    "Plain-text DM also failed for user %s (%s): %s",
-                    target,
-                    target.id,
-                    exc2,
-                )
-                return False
+        return delivered

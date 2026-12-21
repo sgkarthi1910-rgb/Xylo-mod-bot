@@ -162,6 +162,8 @@ class PunishmentService:
 
             reason = f"[AutoMod: {rule_name}] {details} (Score: {new_score:.1f})"
 
+            detected_summary = ", ".join(detected_terms[:15]) if detected_terms else None
+
             if action == "timeout":
                 secs = min(int(duration or 300), MAX_TIMEOUT_SECONDS)
                 until = datetime.now(timezone.utc) + timedelta(seconds=secs)
@@ -188,15 +190,9 @@ class PunishmentService:
                         confidence=confidence,
                         evidence=evidence,
                         extra_fields=extra,
-                    )
-                    await self.logging_service.notify_member(
-                        guild,
-                        member,
-                        "automod_timeout",
-                        reason,
-                        str(bot_user),
-                        duration_seconds=secs,
-                        case_number=int(case["guild_case_number"]),
+                        notify_target=True,
+                        detected_content=detected_summary,
+                        warnings_applied=violation_count,
                     )
                     return case
 
@@ -213,6 +209,9 @@ class PunishmentService:
                     confidence=confidence,
                     evidence=evidence,
                     extra_fields=extra,
+                    notify_target=True,
+                    detected_content=detected_summary,
+                    warnings_applied=violation_count,
                 )
                 for idx in range(violation_count):
                     term_note = (
@@ -226,14 +225,6 @@ class PunishmentService:
                         reason=f"{reason}{term_note}",
                         case_id=int(case["guild_case_number"]),
                     )
-                await self.logging_service.notify_member(
-                    guild,
-                    member,
-                    "automod_warn",
-                    reason,
-                    str(bot_user),
-                    case_number=int(case["guild_case_number"]),
-                )
                 return case
 
             if action == "kick":

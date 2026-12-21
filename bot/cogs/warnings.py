@@ -55,6 +55,8 @@ class WarningsCog(commands.Cog, name="Warning Management"):
             target=member,
             action="warn",
             reason=clean_reason,
+            notify_target=True,
+            warnings_applied=1,
         )
         warn = await self.bot.db.add_warning(
             guild_id=interaction.guild.id,
@@ -63,14 +65,6 @@ class WarningsCog(commands.Cog, name="Warning Management"):
             moderator_name=str(interaction.user),
             reason=clean_reason,
             case_id=int(case["guild_case_number"]),
-        )
-        await self.bot.logging_service.notify_member(
-            guild=interaction.guild,
-            target=member,
-            action="warn",
-            reason=clean_reason,
-            moderator_name=str(interaction.user),
-            case_number=int(case["guild_case_number"]),
         )
         active = await self.bot.db.get_warnings(interaction.guild.id, member.id, active_only=True)
         await interaction.followup.send(
