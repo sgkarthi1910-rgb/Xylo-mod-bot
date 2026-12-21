@@ -160,54 +160,6 @@ class InformationCog(commands.Cog, name="Moderation Information"):
 
         await interaction.followup.send(embed=embed)
 
-    @app_commands.command(name="help", description="List all moderation, AutoMod, warning, and configuration commands.")
-    @app_commands.checks.cooldown(1, 3.0)
-    async def help_command(self, interaction: discord.Interaction) -> None:
-        embed = info_embed(
-            "Xylo Moderation Bot — Help",
-            "Complete list of slash commands organized by category.",
-        )
-        embed.add_field(
-            name="🔨 Ban & Kick",
-            value="`/ban`, `/unban`, `/tempban`, `/softban`, `/massban`, `/banlist`, `/baninfo`, `/kick`, `/masskick`",
-            inline=False,
-        )
-        embed.add_field(
-            name="⏳ Timeout & Mute",
-            value="`/timeout`, `/untimeout`, `/tempmute`, `/mute`, `/unmute`",
-            inline=False,
-        )
-        embed.add_field(
-            name="⚠️ Warnings & Appeals",
-            value="`/warn`, `/unwarn`, `/warnremove`, `/warnings`, `/clearwarns`, `/editwarn`, `/warnhistory`, `/appeal`, `/review`, `/dismiss`",
-            inline=False,
-        )
-        embed.add_field(
-            name="🧹 Messages & Channels",
-            value="`/purge`, `/clear`, `/slowmode`, `/lock`, `/unlock`, `/hide`, `/unhide`, `/nuke`",
-            inline=False,
-        )
-        embed.add_field(
-            name="🛡️ AutoMod & Raid Protection",
-            value=(
-                "`/automod enable`, `/automod disable`, `/automod status`, `/automod settings`, "
-                "`/automod toggle`, `/automod sensitivity`, `/automod whitelist`, `/automod blacklist`, "
-                "`/automod allow_domain`, `/automod ignore_channel`, `/automod ignore_role`, "
-                "`/automod threshold`, `/automod test`, `/lockdown`, `/unlockdown`, `/raidstatus`"
-            ),
-            inline=False,
-        )
-        embed.add_field(
-            name="📊 Info & Configuration",
-            value=(
-                "`/userinfo`, `/serverinfo`, `/modlogs`, `/modhistory`, `/modstats`, `/case`, `/reason`, "
-                "`/history`, `/avatar`, `/snipe`, `/editsnipe`, `/dashboard`, `/config view`, "
-                "`/config log_channel`, `/config dedicated_log`, `/config staff_role`, `/config escalation`"
-            ),
-            inline=False,
-        )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
-
     @app_commands.command(name="case", description="Inspect a specific moderation case by Case ID.")
     @app_commands.describe(case_id="Server case number")
     @app_commands.checks.cooldown(1, 2.0)
@@ -305,12 +257,12 @@ class InformationCog(commands.Cog, name="Moderation Information"):
 
         await interaction.followup.send(embed=embed)
 
-    @app_commands.command(name="help", description="List all moderation, AutoMod, warning, and configuration commands.")
+    @app_commands.command(name="help", description="List all moderation, AutoMod, community, leveling, music, and config commands.")
     @app_commands.checks.cooldown(1, 3.0)
     async def help_command(self, interaction: discord.Interaction) -> None:
         embed = info_embed(
             "Xylo Moderation Bot — Help",
-            "Complete list of slash commands organized by category.",
+            "Complete list of all slash commands organized by category.",
         )
         embed.add_field(
             name="🔨 Ban & Kick",
@@ -323,8 +275,11 @@ class InformationCog(commands.Cog, name="Moderation Information"):
             inline=False,
         )
         embed.add_field(
-            name="⚠️ Warnings & Appeals",
-            value="`/warn`, `/unwarn`, `/warnremove`, `/warnings`, `/clearwarns`, `/editwarn`, `/warnhistory`, `/appeal`, `/review`, `/dismiss`",
+            name="⚠️ Warnings, Appeals & Diagnostics",
+            value=(
+                "`/warn`, `/unwarn`, `/warnremove`, `/warnings`, `/clearwarns`, `/editwarn`, `/warnhistory`, "
+                "`/appeal`, `/review`, `/dismiss`, `/testdm`"
+            ),
             inline=False,
         )
         embed.add_field(
@@ -343,11 +298,56 @@ class InformationCog(commands.Cog, name="Moderation Information"):
             inline=False,
         )
         embed.add_field(
-            name="📊 Info & Configuration",
+            name="📊 Info & Snipes",
             value=(
-                "`/userinfo`, `/serverinfo`, `/modlogs`, `/modhistory`, `/modstats`, `/case`, `/reason`, "
-                "`/history`, `/avatar`, `/snipe`, `/editsnipe`, `/dashboard`, `/config view`, "
-                "`/config log_channel`, `/config dedicated_log`, `/config staff_role`, `/config escalation`"
+                "`/help`, `/userinfo`, `/serverinfo`, `/modhistory`, `/modstats`, `/case`, `/reason`, "
+                "`/history`, `/avatar`, `/snipe`, `/editsnipe`, `/reactionsnipe`, `/dashboard`"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="📜 ModLogs & Audit",
+            value=(
+                "`/modlogs view`, `/modlogs user`, `/modlogs channel`, `/modlogs category`, "
+                "`/modlogs date`, `/modlogs search`, `/modlogs case`, `/modlogs export`, "
+                "`/modlogs backup`, `/modlogs retention`, `/modlogs toggle`, `/modlogs status`, `/modlogs test`"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="⚙️ Server Configuration",
+            value=(
+                "`/config view`, `/config log_channel`, `/config automod_channel`, `/config dedicated_log`, "
+                "`/config mute_role`, `/config staff_role`, `/config dm_notifications`, "
+                "`/config auto_safeguards`, `/config escalation`"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="🎫 Tickets",
+            value="`/ticket setup`, `/ticket panel`, `/ticket open`, `/ticket close`, `/ticket add`, `/ticket remove`",
+            inline=False,
+        )
+        embed.add_field(
+            name="🎉 Community, Welcome & Giveaways",
+            value=(
+                "`/welcome setup`, `/welcome leave`, `/welcome disable`, `/welcome test`, "
+                "`/leave setup`, `/leave disable`, `/leave test`, "
+                "`/giveaway start`, `/giveaway end`, `/giveaway reroll`, `/giveaway list`, "
+                "`/reactionrole add`, `/reactionrole remove`, `/reactionrole list`, `/announce`, `/poll`"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="📈 Leveling",
+            value="`/leveling enable`, `/leveling disable`, `/leveling channel`, `/leveling setxp`, `/rank`, `/leaderboard`",
+            inline=False,
+        )
+        embed.add_field(
+            name="🎵 Music",
+            value=(
+                "`/music join`, `/music leave`, `/music play`, `/music pause`, `/music resume`, "
+                "`/music skip`, `/music stop`, `/music queue`, `/music nowplaying`"
             ),
             inline=False,
         )
