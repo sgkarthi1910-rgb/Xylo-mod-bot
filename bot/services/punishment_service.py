@@ -162,6 +162,44 @@ class PunishmentService:
 
             reason = f"[AutoMod: {rule_name}] {details} (Score: {new_score:.1f})"
 
+            if action == "timeout":
+                secs = min(int(duration or 300), MAX_TIMEOUT_SECONDS)
+                until = datetime.now(timezone.utc) + timedelta(seconds=secs)
+                try:
+                    await member.timeout(until, reason=reason)
+                except discord.HTTPException as exc:
+                    logger.warning(
+                        "AutoMod timeout failed for %s (%s); falling back to warn+DM.",
+                        member.id,
+                        exc,
+                    )
+                    action = "warn"
+                else:
+                    case = await self.logging_service.log_action(
+                        guild=guild,
+                        moderator=bot_user,
+                        target=member,
+                        action="automod_timeout",
+                        reason=reason,
+                        duration_seconds=secs,
+                        channel=channel,
+                        is_automod=True,
+                        severity=severity,
+                        confidence=confidence,
+                        evidence=evidence,
+                        extra_fields=extra,
+                    )
+                    await self.logging_service.notify_member(
+                        guild,
+                        member,
+                        "automod_timeout",
+                        reason,
+                        str(bot_user),
+                        duration_seconds=secs,
+                        case_number=int(case["guild_case_number"]),
+                    )
+                    return case
+
             if action == "warn":
                 case = await self.logging_service.log_action(
                     guild=guild,
@@ -194,40 +232,6 @@ class PunishmentService:
                     "automod_warn",
                     reason,
                     str(bot_user),
-                    case_number=int(case["guild_case_number"]),
-                )
-                return case
-
-            if action == "timeout":
-                secs = min(int(duration or 300), MAX_TIMEOUT_SECONDS)
-                until = datetime.now(timezone.utc) + timedelta(seconds=secs)
-                try:
-                    await member.timeout(until, reason=reason)
-                except discord.HTTPException as exc:
-                    logger.warning("AutoMod timeout failed for %s: %s", member.id, exc)
-                    return None
-
-                case = await self.logging_service.log_action(
-                    guild=guild,
-                    moderator=bot_user,
-                    target=member,
-                    action="automod_timeout",
-                    reason=reason,
-                    duration_seconds=secs,
-                    channel=channel,
-                    is_automod=True,
-                    severity=severity,
-                    confidence=confidence,
-                    evidence=evidence,
-                    extra_fields=extra,
-                )
-                await self.logging_service.notify_member(
-                    guild,
-                    member,
-                    "automod_timeout",
-                    reason,
-                    str(bot_user),
-                    duration_seconds=secs,
                     case_number=int(case["guild_case_number"]),
                 )
                 return case
