@@ -83,6 +83,12 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         config = await self.bot.db.ensure_automod_config(message.guild.id)
         is_wl = await self.bot.db.is_member_whitelisted(message.guild.id, message.author.id)
         if AutoModService.is_exempt(message.author, message.channel.id, config, is_whitelisted_member=is_wl):
+            self.bot.logger.debug(
+                "AutoMod skipped exempt member %s (%s) in guild %s",
+                message.author,
+                message.author.id,
+                message.guild.id,
+            )
             return
 
         blocked_words, blocked_domains = await self._get_blocked_lists(message.guild.id)
@@ -123,8 +129,13 @@ class AutoModCog(commands.Cog, name="AutoMod"):
                     f"⚠️ {message.author.mention}, your message was removed — {match.details}",
                     delete_after=8.0,
                 )
-            except discord.HTTPException:
-                pass
+            except discord.HTTPException as exc:
+                self.bot.logger.warning(
+                    "AutoMod failed to send channel warning in #%s (%s): %s",
+                    getattr(message.channel, "name", message.channel.id),
+                    message.guild.id,
+                    exc,
+                )
 
         if config.get("auto_escalation", 1) and self.bot.user:
             await self.bot.punishment_service.apply_automod_escalation(
