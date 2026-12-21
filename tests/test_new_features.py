@@ -139,9 +139,20 @@ async def test_all_new_community_ticket_leveling_music_and_reactionsnipe(tmp_pat
         text_ch.send.assert_awaited()
 
         # 3. Welcome & Leave
-        await c_cog.welcome_setup.callback(c_cog, _ix(guild, leader, text_ch), text_ch)
+        await c_cog.welcome_setup.callback(
+            c_cog,
+            _ix(guild, leader, text_ch),
+            text_ch,
+            "Member: {member_count} | ID: {user_id} | Joined: {joined_at}",
+        )
         await c_cog.welcome_leave.callback(c_cog, _ix(guild, leader, text_ch), text_ch)
         await c_cog.on_member_join(member)
+        sent_embed = text_ch.send.call_args_list[-1].kwargs["embed"]
+        assert "{member_count}" not in sent_embed.description
+        assert "{user_id}" not in sent_embed.description
+        assert "{joined_at}" not in sent_embed.description
+        assert "Member: 10" in sent_embed.description
+        assert "ID: 50" in sent_embed.description
         await c_cog.on_member_remove(member)
         await c_cog.welcome_test.callback(c_cog, _ix(guild, leader, text_ch))
         await c_cog.welcome_disable.callback(c_cog, _ix(guild, leader, text_ch), "both")

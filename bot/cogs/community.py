@@ -193,12 +193,35 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
 
     @staticmethod
     def _format_greeting(template: str, member: discord.Member) -> str:
-        return (
-            template.replace("{user}", member.mention)
-            .replace("{username}", member.display_name)
-            .replace("{server}", member.guild.name)
-            .replace("{count}", str(member.guild.member_count or 0))
+        joined_ts = (
+            f"<t:{int(member.joined_at.timestamp())}:F>"
+            if getattr(member, "joined_at", None)
+            else "Just now"
         )
+        created_ts = (
+            f"<t:{int(member.created_at.timestamp())}:R>"
+            if getattr(member, "created_at", None)
+            else "Unknown"
+        )
+        replacements = {
+            "{user}": member.mention,
+            "{mention}": member.mention,
+            "{username}": member.display_name,
+            "{name}": member.display_name,
+            "{user_id}": str(member.id),
+            "{id}": str(member.id),
+            "{server}": member.guild.name,
+            "{guild}": member.guild.name,
+            "{server_id}": str(member.guild.id),
+            "{count}": str(member.guild.member_count or 0),
+            "{member_count}": str(member.guild.member_count or 0),
+            "{joined_at}": joined_ts,
+            "{created_at}": created_ts,
+        }
+        result = template
+        for key, val in replacements.items():
+            result = result.replace(key, val)
+        return result
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
