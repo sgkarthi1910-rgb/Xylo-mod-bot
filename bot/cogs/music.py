@@ -66,17 +66,18 @@ class MusicCog(commands.Cog, name="Music System"):
                 embed=error_embed("Not in Voice", "Join a voice channel first."), ephemeral=True
             )
             return
+        await interaction.response.defer()
         ch = interaction.user.voice.channel
         try:
             if interaction.guild.voice_client:
                 await interaction.guild.voice_client.move_to(ch)
             else:
-                await ch.connect()
-            await interaction.response.send_message(
+                await ch.connect(timeout=15.0)
+            await interaction.followup.send(
                 embed=success_embed("Joined Voice", f"Connected to **{ch.name}**.")
             )
         except Exception as exc:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=error_embed("Voice Connection Failed", f"Could not connect: `{exc}`"), ephemeral=True
             )
 
@@ -91,8 +92,9 @@ class MusicCog(commands.Cog, name="Music System"):
                 embed=error_embed("Not Connected", "I am not connected to any voice channel."), ephemeral=True
             )
             return
+        await interaction.response.defer()
         await vc.disconnect()
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("Disconnected", "Left the voice channel and cleared the queue.")
         )
 
@@ -105,12 +107,13 @@ class MusicCog(commands.Cog, name="Music System"):
                 embed=error_embed("Not in Voice", "Join a voice channel first."), ephemeral=True
             )
             return
+        await interaction.response.defer()
         vc = interaction.guild.voice_client
         if vc is None:
             try:
-                vc = await interaction.user.voice.channel.connect()
+                vc = await interaction.user.voice.channel.connect(timeout=15.0)
             except Exception as exc:
-                await interaction.response.send_message(
+                await interaction.followup.send(
                     embed=error_embed("Voice Unavailable", f"Could not join voice channel: `{exc}`"),
                     ephemeral=True,
                 )
@@ -122,11 +125,11 @@ class MusicCog(commands.Cog, name="Music System"):
         if isinstance(vc, discord.VoiceClient) and not vc.is_playing() and not vc.is_paused():
             self._play_next(interaction.guild)
             note = "" if self._ffmpeg_available() else "\n*(Note: `ffmpeg` binary not detected on host; track queued.)*"
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=success_embed("Now Playing", f"**{track.title}**\nRequested by {interaction.user.mention}{note}")
             )
         else:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=success_embed(
                     "Added to Queue",
                     f"Queued **{track.title}** at position **#{len(self.queues[interaction.guild.id])}**.",
