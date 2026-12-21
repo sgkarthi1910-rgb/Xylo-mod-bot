@@ -149,7 +149,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
                 extra["Detected Terms"] = "\n".join(f"- {t}" for t in match.detected_terms[:15])
             if deleted:
                 extra["Message Action"] = "Deleted"
-            await self.bot.logging_service.log_action(
+            case = await self.bot.logging_service.log_action(
                 guild=message.guild,
                 moderator=self.bot.user,
                 target=message.author,
@@ -161,6 +161,14 @@ class AutoModCog(commands.Cog, name="AutoMod"):
                 confidence=match.confidence,
                 evidence=match.evidence,
                 extra_fields=extra,
+            )
+            await self.bot.logging_service.notify_member(
+                guild=message.guild,
+                target=message.author,
+                action=f"automod_{match.rule_name}",
+                reason=match.details,
+                moderator_name=str(self.bot.user),
+                case_number=int(case["guild_case_number"]),
             )
 
     @commands.Cog.listener()
