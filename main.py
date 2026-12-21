@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import glob
+import importlib
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
@@ -13,22 +15,49 @@ BOT_DIR = ROOT_DIR / "bot"
 
 
 def _ensure_site_packages() -> None:
-    """Include local .venv or user site-packages when panels launch system python."""
+    """Locate or install runtime packages when hosting panels isolate install/run environments."""
     try:
         import discord  # noqa: F401
         return
     except ImportError:
         pass
 
-    candidates = [
-        str(p)
-        for base in (ROOT_DIR, ROOT_DIR.parent, Path.home() / ".local")
-        for p in glob.glob(str(base / ".venv" / "lib" / "python*" / "site-packages"))
-        + glob.glob(str(base / "lib" / "python*" / "site-packages"))
-    ]
+    search_roots = [ROOT_DIR, ROOT_DIR.parent, Path("/app"), Path.home(), Path("/usr/local")]
+    candidates: list[str] = []
+    for base in search_roots:
+        for pattern in (
+            ".venv/lib/python*/site-packages",
+            "venv/lib/python*/site-packages",
+            ".local/lib/python*/site-packages",
+            "lib/python*/site-packages",
+            "lib/python*/dist-packages",
+        ):
+            candidates.extend(glob.glob(str(base / pattern)))
+
     for site_dir in candidates:
         if site_dir not in sys.path:
             sys.path.insert(0, site_dir)
+
+    importlib.invalidate_caches()
+    try:
+        import discord  # noqa: F401
+        return
+    except ImportError:
+        pass
+
+    req_file = ROOT_DIR / "requirements.txt"
+    if req_file.exists():
+        print("[Bootstrap] Installing missing runtime dependencies...", flush=True)
+        for extra_flag in (["--break-system-packages"], ["--user"], []):
+            try:
+                subprocess.check_call(
+                    [sys.executable, "-m", "pip", "install", "--no-cache-dir", *extra_flag, "-r", str(req_file)]
+                )
+                importlib.invalidate_caches()
+                import discord  # noqa: F401
+                return
+            except Exception:
+                continue
 
 
 _ensure_site_packages()
