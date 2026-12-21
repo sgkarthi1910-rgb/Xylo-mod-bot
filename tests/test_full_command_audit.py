@@ -82,9 +82,9 @@ async def test_all_82_commands_execute_and_enforce_hierarchy(tmp_path: Path) -> 
         await bot.load_extension(ext)
     bot._connection.user = SimpleNamespace(id=999999, name="ModBot")
 
-    # Verify inventory: 61 top-level, 126 total (82 core + 44 new feature commands)
+    # Verify inventory: 62 top-level
     top_cmds = bot.tree.get_commands()
-    assert len(top_cmds) == 61
+    assert len(top_cmds) == 62
 
     leader_role = _Role(101, "Leader", 90)
     mod_role = _Role(102, "Moderator", 40)

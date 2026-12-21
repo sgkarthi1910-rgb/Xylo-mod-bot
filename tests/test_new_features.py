@@ -156,6 +156,9 @@ async def test_all_new_community_ticket_leveling_music_and_reactionsnipe(tmp_pat
         await c_cog.on_member_remove(member)
         await c_cog.welcome_test.callback(c_cog, _ix(guild, leader, text_ch))
         await c_cog.welcome_disable.callback(c_cog, _ix(guild, leader, text_ch), "both")
+        await c_cog.leave_setup.callback(c_cog, _ix(guild, leader, text_ch), text_ch, "Bye {username}!")
+        await c_cog.leave_test.callback(c_cog, _ix(guild, leader, text_ch))
+        await c_cog.leave_disable.callback(c_cog, _ix(guild, leader, text_ch))
 
         # 4. Polls
         await c_cog.poll.callback(c_cog, _ix(guild, leader, text_ch), "Best color?", "Blue", "Red")

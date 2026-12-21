@@ -93,7 +93,11 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
 
     welcome_group = app_commands.Group(
         name="welcome",
-        description="Configure welcome and leave greeting messages.",
+        description="Configure welcome greeting messages.",
+    )
+    leave_group = app_commands.Group(
+        name="leave",
+        description="Configure leave greeting messages.",
     )
     giveaway_group = app_commands.Group(
         name="giveaway",
@@ -321,6 +325,51 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
         text = self._format_greeting(cfg["welcome_message"], interaction.user)
         await interaction.followup.send(
             embed=success_embed(f"Welcome Preview — {interaction.guild.name}", text),
+            ephemeral=True,
+        )
+
+    @leave_group.command(name="setup", description="Enable and configure leave messages.")
+    @app_commands.describe(channel="Leave channel", message="Template ({user}, {username}, {server}, {member_count}, {user_id})")
+    @require_staff_level(StaffLevel.LEADER)
+    async def leave_setup(
+        self,
+        interaction: discord.Interaction,
+        channel: discord.TextChannel,
+        message: str = "**{username}** has left **{server}**.",
+    ) -> None:
+        assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
+        await self.bot.db.update_welcome_config(
+            interaction.guild.id,
+            leave_enabled=1,
+            leave_channel_id=channel.id,
+            leave_message=message,
+        )
+        await interaction.followup.send(
+            embed=success_embed("Leave Messages Configured", f"Leave messages enabled in {channel.mention}."),
+            ephemeral=True,
+        )
+
+    @leave_group.command(name="disable", description="Disable leave messages.")
+    @require_staff_level(StaffLevel.LEADER)
+    async def leave_disable(self, interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
+        await self.bot.db.update_welcome_config(interaction.guild.id, leave_enabled=0)
+        await interaction.followup.send(
+            embed=success_embed("Leave Messages Disabled", "Leave greeting messages are now **DISABLED**."),
+            ephemeral=True,
+        )
+
+    @leave_group.command(name="test", description="Preview the configured leave message.")
+    @require_staff_level(StaffLevel.LEADER)
+    async def leave_test(self, interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None and isinstance(interaction.user, discord.Member)
+        await interaction.response.defer(ephemeral=True)
+        cfg = await self.bot.db.ensure_welcome_config(interaction.guild.id)
+        text = self._format_greeting(cfg["leave_message"], interaction.user)
+        await interaction.followup.send(
+            embed=info_embed(f"Leave Preview — {interaction.guild.name}", text),
             ephemeral=True,
         )
 
