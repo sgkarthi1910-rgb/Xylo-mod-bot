@@ -20,6 +20,7 @@ class ConfigurationCog(commands.Cog, name="Configuration"):
     config_group = app_commands.Group(
         name="config",
         description="Configure moderation bot settings for this server.",
+        default_permissions=discord.Permissions(administrator=True),
     )
 
     def __init__(self, bot: commands.Bot) -> None:

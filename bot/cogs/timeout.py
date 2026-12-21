@@ -21,6 +21,7 @@ class TimeoutCog(commands.Cog, name="Timeout & Mute Management"):
         self.bot = bot
 
     @app_commands.command(name="timeout", description="Timeout a member for a specified duration (up to 28d).")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(
         member="Member to timeout",
         duration="Duration (e.g. 10m, 2h, 7d)",
@@ -75,6 +76,7 @@ class TimeoutCog(commands.Cog, name="Timeout & Mute Management"):
         )
 
     @app_commands.command(name="untimeout", description="Remove an active timeout from a member.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(member="Member to untimeout", reason="Reason for removing timeout")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR, "moderate_members")
@@ -117,6 +119,7 @@ class TimeoutCog(commands.Cog, name="Timeout & Mute Management"):
         )
 
     @app_commands.command(name="tempmute", description="Temporarily mute a member.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(
         member="Member to mute",
         duration="Duration (e.g. 15m, 1h, 3d)",
@@ -171,6 +174,7 @@ class TimeoutCog(commands.Cog, name="Timeout & Mute Management"):
         )
 
     @app_commands.command(name="mute", description="Mute a member (uses Mute Role if configured, else 28d timeout).")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(member="Member to mute", reason="Reason for the mute")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.MODERATOR, "moderate_members")
@@ -214,6 +218,7 @@ class TimeoutCog(commands.Cog, name="Timeout & Mute Management"):
         )
 
     @app_commands.command(name="unmute", description="Unmute a member.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(member="Member to unmute", reason="Reason for unmuting")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.MODERATOR, "moderate_members")

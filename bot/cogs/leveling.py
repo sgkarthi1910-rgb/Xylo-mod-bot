@@ -20,6 +20,7 @@ class LevelingCog(commands.Cog, name="Leveling System"):
     leveling_group = app_commands.Group(
         name="leveling",
         description="Configure server XP and leveling settings.",
+        default_permissions=discord.Permissions(manage_guild=True),
     )
 
     def __init__(self, bot: commands.Bot) -> None:

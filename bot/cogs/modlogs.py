@@ -170,6 +170,7 @@ class ModLogsCog(commands.Cog, name="Activity & Audit ModLogs"):
     modlogs_group = app_commands.Group(
         name="modlogs",
         description="Browse, filter, search, and export all server activity & moderation logs.",
+        default_permissions=discord.Permissions(moderate_members=True),
     )
 
     def __init__(self, bot: commands.Bot) -> None:

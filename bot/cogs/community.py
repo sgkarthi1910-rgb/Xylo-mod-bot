@@ -94,18 +94,22 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
     welcome_group = app_commands.Group(
         name="welcome",
         description="Configure welcome greeting messages.",
+        default_permissions=discord.Permissions(manage_guild=True),
     )
     leave_group = app_commands.Group(
         name="leave",
         description="Configure leave greeting messages.",
+        default_permissions=discord.Permissions(manage_guild=True),
     )
     giveaway_group = app_commands.Group(
         name="giveaway",
         description="Create and manage server giveaways.",
+        default_permissions=discord.Permissions(manage_guild=True),
     )
     reactionrole_group = app_commands.Group(
         name="reactionrole",
         description="Bind emoji reactions to roles on a message.",
+        default_permissions=discord.Permissions(manage_guild=True),
     )
 
     def __init__(self, bot: commands.Bot) -> None:
@@ -155,6 +159,7 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
     # ------------------------------------------------------------------
 
     @app_commands.command(name="announce", description="Send a formatted server announcement embed.")
+    @app_commands.default_permissions(manage_guild=True)
     @app_commands.describe(
         channel="Target announcement channel",
         title="Announcement headline",
@@ -378,6 +383,7 @@ class CommunityCog(commands.Cog, name="Community & Engagement"):
     # ------------------------------------------------------------------
 
     @app_commands.command(name="poll", description="Create an interactive poll with up to 5 options.")
+    @app_commands.default_permissions(manage_guild=True)
     @app_commands.describe(
         question="Poll question",
         option1="Option 1",

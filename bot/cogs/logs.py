@@ -60,6 +60,7 @@ class LogsCog(commands.Cog, name="Logs & Dashboard"):
             return
 
     @app_commands.command(name="dashboard", description="Display the server moderation dashboard.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.checks.cooldown(1, 5.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
     async def dashboard(self, interaction: discord.Interaction) -> None:

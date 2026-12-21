@@ -70,6 +70,7 @@ class PurgeCog(commands.Cog, name="Message & Channel Management"):
         )
 
     @app_commands.command(name="purge", description="Bulk-delete up to 100 recent messages in this channel.")
+    @app_commands.default_permissions(manage_messages=True)
     @app_commands.describe(amount="Number of messages to scan/delete (1-100)", user="Optional user filter", reason="Reason for purge")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR, "manage_messages")
@@ -84,6 +85,7 @@ class PurgeCog(commands.Cog, name="Message & Channel Management"):
         await self._bulk_delete(interaction, amount, user=user, reason=reason, action_name="purge")
 
     @app_commands.command(name="clear", description="Clear recent messages in this channel (optionally by user).")
+    @app_commands.default_permissions(manage_messages=True)
     @app_commands.describe(amount="Number of messages to clear (1-100)", user="Optional user filter", reason="Reason for clearing")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR, "manage_messages")
@@ -98,6 +100,7 @@ class PurgeCog(commands.Cog, name="Message & Channel Management"):
         await self._bulk_delete(interaction, amount, user=user, reason=reason, action_name="clear")
 
     @app_commands.command(name="slowmode", description="Set or disable slowmode in the current channel.")
+    @app_commands.default_permissions(manage_channels=True)
     @app_commands.describe(duration="Slowmode delay (e.g. 0s, 5s, 1m, 6h; 0s disables)", reason="Reason for slowmode")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.MODERATOR, "manage_channels")
@@ -204,6 +207,7 @@ class PurgeCog(commands.Cog, name="Message & Channel Management"):
         )
 
     @app_commands.command(name="lock", description="Lock a text channel so @everyone cannot send messages.")
+    @app_commands.default_permissions(manage_channels=True)
     @app_commands.describe(channel="Channel to lock (defaults to current)", reason="Reason for locking")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.MODERATOR, "manage_channels")
@@ -217,6 +221,7 @@ class PurgeCog(commands.Cog, name="Message & Channel Management"):
         await self._set_channel_permission(interaction, channel, reason, "lock", send_messages=False)
 
     @app_commands.command(name="unlock", description="Unlock a text channel so @everyone can send messages again.")
+    @app_commands.default_permissions(manage_channels=True)
     @app_commands.describe(channel="Channel to unlock (defaults to current)", reason="Reason for unlocking")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.MODERATOR, "manage_channels")
@@ -230,6 +235,7 @@ class PurgeCog(commands.Cog, name="Message & Channel Management"):
         await self._set_channel_permission(interaction, channel, reason, "unlock", send_messages=None)
 
     @app_commands.command(name="hide", description="Hide a text channel from @everyone.")
+    @app_commands.default_permissions(manage_channels=True)
     @app_commands.describe(channel="Channel to hide (defaults to current)", reason="Reason for hiding")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.SENIOR_MODERATOR, "manage_channels")
@@ -243,6 +249,7 @@ class PurgeCog(commands.Cog, name="Message & Channel Management"):
         await self._set_channel_permission(interaction, channel, reason, "hide", view_channel=False)
 
     @app_commands.command(name="unhide", description="Make a hidden text channel visible to @everyone.")
+    @app_commands.default_permissions(manage_channels=True)
     @app_commands.describe(channel="Channel to unhide (defaults to current)", reason="Reason for unhiding")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.SENIOR_MODERATOR, "manage_channels")
@@ -256,6 +263,7 @@ class PurgeCog(commands.Cog, name="Message & Channel Management"):
         await self._set_channel_permission(interaction, channel, reason, "unhide", view_channel=None)
 
     @app_commands.command(name="nuke", description="Clone and delete a text channel to wipe all messages (requires confirmation).")
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(channel="Channel to nuke (defaults to current)", reason="Reason for nuking")
     @app_commands.checks.cooldown(1, 15.0)
     @require_staff_level(StaffLevel.HEAD_MODERATOR, "manage_channels")

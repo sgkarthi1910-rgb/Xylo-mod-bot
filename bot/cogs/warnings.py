@@ -29,6 +29,7 @@ class WarningsCog(commands.Cog, name="Warning Management"):
         self.bot = bot
 
     @app_commands.command(name="warn", description="Issue a warning to a member.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(member="Member to warn", reason="Reason for the warning")
     @app_commands.checks.cooldown(1, 2.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
@@ -91,6 +92,7 @@ class WarningsCog(commands.Cog, name="Warning Management"):
         )
 
     @app_commands.command(name="unwarn", description="Revoke an active warning by its Warning ID.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(warn_id="ID of the warning to revoke", reason="Reason for revoking")
     @app_commands.checks.cooldown(1, 2.0)
     @require_staff_level(StaffLevel.MODERATOR)
@@ -130,6 +132,7 @@ class WarningsCog(commands.Cog, name="Warning Management"):
         )
 
     @app_commands.command(name="warnremove", description="Remove/revoke an active warning by its Warning ID.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(warn_id="ID of the warning to remove", reason="Reason for removing")
     @app_commands.checks.cooldown(1, 2.0)
     @require_staff_level(StaffLevel.MODERATOR)
@@ -142,6 +145,7 @@ class WarningsCog(commands.Cog, name="Warning Management"):
         await self.unwarn.callback(self, interaction, warn_id, reason)
 
     @app_commands.command(name="warnings", description="View active warnings for a member.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(member="Member or user to inspect")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
@@ -170,6 +174,7 @@ class WarningsCog(commands.Cog, name="Warning Management"):
         await interaction.followup.send(embed=view.build_current_embed(), view=view)
 
     @app_commands.command(name="clearwarns", description="Clear all active warnings for a member (requires confirmation).")
+    @app_commands.default_permissions(manage_guild=True)
     @app_commands.describe(member="Member or user whose warnings to clear", reason="Reason for clearing warnings")
     @app_commands.checks.cooldown(1, 5.0)
     @require_staff_level(StaffLevel.SENIOR_MODERATOR)
@@ -224,6 +229,7 @@ class WarningsCog(commands.Cog, name="Warning Management"):
         )
 
     @app_commands.command(name="editwarn", description="Edit the reason of an existing warning.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(warn_id="Warning ID to edit", new_reason="Updated reason text")
     @app_commands.checks.cooldown(1, 2.0)
     @require_staff_level(StaffLevel.MODERATOR)
@@ -255,6 +261,7 @@ class WarningsCog(commands.Cog, name="Warning Management"):
         )
 
     @app_commands.command(name="warnhistory", description="View all warnings (active & revoked) for a member.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(member="Member or user to inspect")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
@@ -288,6 +295,7 @@ class WarningsCog(commands.Cog, name="Warning Management"):
         name="testdm",
         description="Owner-only diagnostic command to test DM delivery to a member.",
     )
+    @app_commands.default_permissions(administrator=True)
     @app_commands.describe(member="Member to send a diagnostic test DM to")
     async def testdm(self, interaction: discord.Interaction, member: discord.Member) -> None:
         if not await self.bot.is_owner(interaction.user):

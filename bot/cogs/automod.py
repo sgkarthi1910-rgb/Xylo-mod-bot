@@ -42,6 +42,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
     automod_group = app_commands.Group(
         name="automod",
         description="Configure and inspect automatic moderation features.",
+        default_permissions=discord.Permissions(manage_guild=True),
     )
 
     def __init__(self, bot: commands.Bot) -> None:
@@ -638,6 +639,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         )
 
     @app_commands.command(name="lockdown", description="Manually activate server-wide raid lockdown.")
+    @app_commands.default_permissions(manage_channels=True)
     @app_commands.describe(reason="Reason for server lockdown")
     @app_commands.checks.cooldown(1, 10.0)
     @require_staff_level(StaffLevel.HEAD_MODERATOR, "manage_channels")
@@ -673,6 +675,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         )
 
     @app_commands.command(name="unlockdown", description="Lift an active server-wide raid lockdown.")
+    @app_commands.default_permissions(manage_channels=True)
     @app_commands.describe(reason="Reason for lifting lockdown")
     @app_commands.checks.cooldown(1, 10.0)
     @require_staff_level(StaffLevel.HEAD_MODERATOR, "manage_channels")
@@ -703,6 +706,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         )
 
     @app_commands.command(name="raidstatus", description="Check whether a raid lockdown is currently active.")
+    @app_commands.default_permissions(moderate_members=True)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
     async def raidstatus(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None

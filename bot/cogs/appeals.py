@@ -63,6 +63,7 @@ class AppealsCog(commands.Cog, name="Appeals & Review"):
         )
 
     @app_commands.command(name="review", description="Approve an appeal and optionally clear the referenced case/warning.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(appeal_id="Appeal ID to approve", note="Staff review note")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.MODERATOR)
@@ -120,6 +121,7 @@ class AppealsCog(commands.Cog, name="Appeals & Review"):
         )
 
     @app_commands.command(name="dismiss", description="Dismiss/deny a pending moderation appeal.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(appeal_id="Appeal ID to dismiss", note="Reason for dismissal")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.MODERATOR)

@@ -61,6 +61,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         }
 
     @app_commands.command(name="userinfo", description="Display detailed information about a user.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(user="Member or user to inspect (defaults to you)")
     @app_commands.checks.cooldown(1, 2.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
@@ -106,6 +107,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="serverinfo", description="Display server statistics and moderation overview.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
     async def serverinfo(self, interaction: discord.Interaction) -> None:
@@ -128,6 +130,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         await interaction.response.send_message(embed=embed)
 
     @app_commands.command(name="modhistory", description="View moderation history for a member.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(user="Member or user to inspect")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
@@ -135,6 +138,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         await self.history.callback(self, interaction, user)
 
     @app_commands.command(name="modstats", description="View server-wide moderation and AutoMod statistics.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.checks.cooldown(1, 5.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
     async def modstats(self, interaction: discord.Interaction) -> None:
@@ -161,6 +165,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="case", description="Inspect a specific moderation case by Case ID.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(case_id="Server case number")
     @app_commands.checks.cooldown(1, 2.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
@@ -174,6 +179,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         await interaction.followup.send(embed=case_embed(record))
 
     @app_commands.command(name="reason", description="Update the reason for an existing moderation case.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(case_id="Server case number", new_reason="New reason text")
     @app_commands.checks.cooldown(1, 2.0)
     @require_staff_level(StaffLevel.MODERATOR)
@@ -197,6 +203,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         )
 
     @app_commands.command(name="history", description="View combined moderation & warning history for a user.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(user="User to inspect")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
@@ -225,6 +232,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         await interaction.followup.send(embed=view.build_current_embed(), view=view)
 
     @app_commands.command(name="modhistory", description="View moderation history for a member.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(user="Member or user to inspect")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
@@ -232,6 +240,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         await self.history.callback(self, interaction, user)
 
     @app_commands.command(name="modstats", description="View server-wide moderation and AutoMod statistics.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.checks.cooldown(1, 5.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
     async def modstats(self, interaction: discord.Interaction) -> None:
@@ -354,6 +363,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.command(name="avatar", description="Display a user's avatar in full size.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.describe(user="User to inspect (defaults to you)")
     @app_commands.checks.cooldown(1, 2.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
@@ -366,6 +376,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         await interaction.response.send_message(embed=embed)
 
     @app_commands.command(name="snipe", description="Show the most recently deleted message in this channel.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
     async def snipe(self, interaction: discord.Interaction) -> None:
@@ -385,6 +396,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         await interaction.response.send_message(embed=embed)
 
     @app_commands.command(name="editsnipe", description="Show the most recently edited message in this channel.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
     async def editsnipe(self, interaction: discord.Interaction) -> None:
@@ -406,6 +418,7 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         await interaction.response.send_message(embed=embed)
 
     @app_commands.command(name="reactionsnipe", description="Show the most recently removed reaction in this channel.")
+    @app_commands.default_permissions(moderate_members=True)
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
     async def reactionsnipe(self, interaction: discord.Interaction) -> None:

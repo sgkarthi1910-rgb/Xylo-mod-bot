@@ -21,6 +21,7 @@ class KickCog(commands.Cog, name="Kick Management"):
         self.bot = bot
 
     @app_commands.command(name="kick", description="Kick a member from the server.")
+    @app_commands.default_permissions(kick_members=True)
     @app_commands.describe(member="Member to kick", reason="Reason for the kick")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.MODERATOR, "kick_members")
@@ -63,6 +64,7 @@ class KickCog(commands.Cog, name="Kick Management"):
         )
 
     @app_commands.command(name="masskick", description="Kick multiple members at once (requires confirmation).")
+    @app_commands.default_permissions(kick_members=True)
     @app_commands.describe(
         user_ids="Space or comma-separated member IDs or mentions (max 25)",
         reason="Reason for mass kick",

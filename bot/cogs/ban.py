@@ -28,6 +28,7 @@ class BanCog(commands.Cog, name="Ban Management"):
         self.bot = bot
 
     @app_commands.command(name="ban", description="Permanently ban a member or user from the server.")
+    @app_commands.default_permissions(ban_members=True)
     @app_commands.describe(
         user="Member or user ID to ban",
         reason="Reason for the ban",
@@ -77,6 +78,7 @@ class BanCog(commands.Cog, name="Ban Management"):
         )
 
     @app_commands.command(name="unban", description="Unban a user by their Discord ID.")
+    @app_commands.default_permissions(ban_members=True)
     @app_commands.describe(user_id="Discord user ID to unban", reason="Reason for unbanning")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.SENIOR_MODERATOR, "ban_members")
@@ -119,6 +121,7 @@ class BanCog(commands.Cog, name="Ban Management"):
         )
 
     @app_commands.command(name="tempban", description="Temporarily ban a user for a specified duration.")
+    @app_commands.default_permissions(ban_members=True)
     @app_commands.describe(
         user="Member or user to temporarily ban",
         duration="Duration (e.g. 1h, 7d, 2w)",
@@ -178,6 +181,7 @@ class BanCog(commands.Cog, name="Ban Management"):
         )
 
     @app_commands.command(name="softban", description="Ban and immediately unban a user to clear their recent messages.")
+    @app_commands.default_permissions(ban_members=True)
     @app_commands.describe(
         user="Member or user to softban",
         reason="Reason for the softban",
@@ -227,6 +231,7 @@ class BanCog(commands.Cog, name="Ban Management"):
         )
 
     @app_commands.command(name="massban", description="Ban multiple users at once (requires confirmation).")
+    @app_commands.default_permissions(ban_members=True)
     @app_commands.describe(
         user_ids="Space or comma-separated user IDs or mentions (max 25)",
         reason="Reason for mass ban",
@@ -299,6 +304,7 @@ class BanCog(commands.Cog, name="Ban Management"):
         )
 
     @app_commands.command(name="banlist", description="View the paginated list of banned users.")
+    @app_commands.default_permissions(ban_members=True)
     @app_commands.checks.cooldown(1, 5.0)
     @require_staff_level(StaffLevel.MODERATOR, "ban_members")
     @require_bot_permissions(ban_members=True)
@@ -327,6 +333,7 @@ class BanCog(commands.Cog, name="Ban Management"):
         await interaction.followup.send(embed=view.build_current_embed(), view=view)
 
     @app_commands.command(name="baninfo", description="Check ban details for a specific user ID.")
+    @app_commands.default_permissions(ban_members=True)
     @app_commands.describe(user_id="Discord user ID to inspect")
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.MODERATOR, "ban_members")
