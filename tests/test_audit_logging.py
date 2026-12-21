@@ -128,3 +128,256 @@ async def test_audit_listeners_and_modlogs_persistence(tmp_path: Path) -> None:
         assert len(persisted) >= 6
     finally:
         await bot2.close()
+
+
+@pytest.mark.asyncio
+async def test_all_12_server_logging_scenarios_deliver_to_central_channel(tmp_path: Path) -> None:
+    cfg = BotConfig(
+        discord_token="dummy",
+        dev_guild_id=None,
+        database_path=tmp_path / "scenarios.db",
+        log_level=20,
+        log_file=tmp_path / "scenarios.log",
+        default_role_ids={},
+    )
+    bot = ModerationBot(cfg)
+    await bot.db.connect()
+    for ext in COGS:
+        await bot.load_extension(ext)
+
+    audit_cog = bot.get_cog("Audit Logging")
+    modlogs_cog = bot.get_cog("Activity & Audit ModLogs")
+    warn_cog = bot.get_cog("Warning Management")
+    assert audit_cog is not None and modlogs_cog is not None and warn_cog is not None
+
+    server_logs_ch = MagicMock(spec=discord.TextChannel)
+    server_logs_ch.id = 9001
+    server_logs_ch.name = "server-logs"
+    server_logs_ch.send = AsyncMock(return_value=SimpleNamespace(id=888001))
+    server_logs_ch.permissions_for = MagicMock(
+        return_value=discord.Permissions(send_messages=True, embed_links=True)
+    )
+
+    general_ch = MagicMock(spec=discord.TextChannel)
+    general_ch.id = 9002
+    general_ch.name = "general"
+
+    class _Role:
+        def __init__(self, pos: int) -> None:
+            self.position = pos
+        def __ge__(self, other: "_Role") -> bool:
+            return self.position >= other.position
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 555001
+    guild.name = "Scenario Guild"
+    guild.owner_id = 1
+    guild.me = MagicMock(spec=discord.Member)
+    guild.me.id = 999999
+    guild.me.guild_permissions = discord.Permissions(view_audit_log=False)
+    guild.me.top_role = _Role(50)
+    guild.get_channel = MagicMock(
+        side_effect=lambda cid: server_logs_ch if cid == 9001 else general_ch
+    )
+    bot.get_guild = MagicMock(return_value=guild)
+
+    server_logs_ch.guild = guild
+    general_ch.guild = guild
+
+    leader = MagicMock(spec=discord.Member)
+    leader.id = 1
+    leader.display_name = "Leader"
+    leader.name = "Leader"
+    leader.bot = False
+    leader.roles = []
+    leader.guild = guild
+    leader.guild_permissions = discord.Permissions.all()
+    leader.top_role = _Role(99)
+
+    member = MagicMock(spec=discord.Member)
+    member.id = 42
+    member.display_name = "TestMember"
+    member.name = "TestMember"
+    member.nick = None
+    member.bot = False
+    member.roles = []
+    member.timed_out_until = None
+    member.premium_since = None
+    member.pending = False
+    member.guild_avatar = None
+    member.guild = guild
+    member.guild_permissions = discord.Permissions.none()
+    member.top_role = _Role(1)
+    member.send = AsyncMock()
+
+    def _ix(user: discord.Member) -> MagicMock:
+        ix = MagicMock(spec=discord.Interaction)
+        ix.guild = guild
+        ix.user = user
+        ix.channel = general_ch
+        ix.response = MagicMock()
+        ix.response.defer = AsyncMock()
+        ix.response.send_message = AsyncMock()
+        ix.response.is_done = MagicMock(return_value=True)
+        ix.followup = MagicMock()
+        ix.followup.send = AsyncMock()
+        return ix
+
+    try:
+        # Configure /modlogs channel:#server-logs (ordinary member rejected, leader succeeds)
+        ix_member = _ix(member)
+        await modlogs_cog.channel.callback(modlogs_cog, ix_member, server_logs_ch, "set", "all")
+        ix_member.response.send_message.assert_awaited_once()
+        assert (await bot.db.ensure_guild_config(guild.id)).get("mod_log_channel_id") is None
+
+        ix_leader = _ix(leader)
+        await modlogs_cog.channel.callback(modlogs_cog, ix_leader, server_logs_ch, "set", "all")
+        assert (await bot.db.ensure_guild_config(guild.id)).get("mod_log_channel_id") == 9001
+
+        # 1. Send message in #general
+        msg = MagicMock(spec=discord.Message)
+        msg.id = 70001
+        msg.guild = guild
+        msg.channel = general_ch
+        msg.author = member
+        msg.content = "Hello #general!"
+        msg.attachments = []
+        msg.embeds = []
+        msg.reference = None
+        msg.pinned = False
+        msg.flags = SimpleNamespace(value=0)
+        msg.created_at = datetime(2026, 12, 21, 9, 0, tzinfo=timezone.utc)
+        await audit_cog.on_message(msg)
+
+        # 2. Edit message
+        msg_after = MagicMock(spec=discord.Message)
+        msg_after.id = 70001
+        msg_after.guild = guild
+        msg_after.channel = general_ch
+        msg_after.author = member
+        msg_after.content = "Edited in #general https://example.com"
+        msg_after.attachments = []
+        msg_after.embeds = []
+        msg_after.reference = None
+        msg_after.pinned = False
+        msg_after.flags = SimpleNamespace(value=0)
+        msg_after.created_at = msg.created_at
+        msg_after.edited_at = datetime(2026, 12, 21, 9, 1, tzinfo=timezone.utc)
+        await audit_cog.on_message_edit(msg, msg_after)
+
+        # 3. Delete message (uncached in RAM -> recovered from persistent snapshot!)
+        await audit_cog.on_raw_message_delete(
+            SimpleNamespace(guild_id=guild.id, channel_id=general_ch.id, message_id=70001, cached_message=None)
+        )
+        del_rows = await bot.db.query_activity_logs(guild.id, event_type="message_delete", message_id=70001)
+        assert len(del_rows) == 1
+        assert "Edited in #general" in (del_rows[0]["before_state"] or "")
+
+        # 4. Bulk delete messages
+        await audit_cog.on_raw_bulk_message_delete(
+            SimpleNamespace(guild_id=guild.id, channel_id=general_ch.id, message_ids={70001, 70002}, cached_messages=[])
+        )
+
+        # 5. Change member nickname
+        member_nick = MagicMock(spec=discord.Member)
+        member_nick.id = 42
+        member_nick.name = "TestMember"
+        member_nick.nick = "NewNick"
+        member_nick.roles = []
+        member_nick.timed_out_until = None
+        member_nick.premium_since = None
+        member_nick.pending = False
+        member_nick.guild_avatar = None
+        member_nick.guild = guild
+        await audit_cog.on_member_update(member, member_nick)
+
+        # 6. Add and remove role
+        vip_role = MagicMock(spec=discord.Role)
+        vip_role.id = 301
+        vip_role.name = "VIP"
+        member_with_role = MagicMock(spec=discord.Member)
+        member_with_role.id = 42
+        member_with_role.name = "TestMember"
+        member_with_role.nick = "NewNick"
+        member_with_role.roles = [vip_role]
+        member_with_role.timed_out_until = None
+        member_with_role.premium_since = None
+        member_with_role.pending = False
+        member_with_role.guild_avatar = None
+        member_with_role.guild = guild
+        await audit_cog.on_member_update(member_nick, member_with_role)
+        await audit_cog.on_member_update(member_with_role, member_nick)
+
+        # 7. Change role permissions (enable Administrator)
+        r_before = SimpleNamespace(
+            id=301, name="VIP", color=discord.Color.blue(), position=2,
+            hoist=False, mentionable=False, display_icon=None,
+            permissions=discord.Permissions(send_messages=True), guild=guild,
+        )
+        r_after = SimpleNamespace(
+            id=301, name="VIP", color=discord.Color.blue(), position=2,
+            hoist=False, mentionable=False, display_icon=None,
+            permissions=discord.Permissions(send_messages=True, administrator=True), guild=guild,
+        )
+        await audit_cog.on_guild_role_update(r_before, r_after)
+
+        # 8 & 9. Rename channel & change channel permission overwrites
+        ch_before = MagicMock(spec=discord.TextChannel)
+        ch_before.id = 9002
+        ch_before.name = "general"
+        ch_before.category = None
+        ch_before.position = 1
+        ch_before.type = discord.ChannelType.text
+        ch_before.topic = None
+        ch_before.slowmode_delay = 0
+        ch_before.nsfw = False
+        ch_before.overwrites = {}
+        ch_before.guild = guild
+
+        ch_after = MagicMock(spec=discord.TextChannel)
+        ch_after.id = 9002
+        ch_after.name = "general-chat"
+        ch_after.category = None
+        ch_after.position = 1
+        ch_after.type = discord.ChannelType.text
+        ch_after.topic = None
+        ch_after.slowmode_delay = 0
+        ch_after.nsfw = False
+        ch_after.overwrites = {vip_role: discord.PermissionOverwrite(send_messages=False)}
+        ch_after.guild = guild
+        await audit_cog.on_guild_channel_update(ch_before, ch_after)
+
+        # 10. Move member between voice channels
+        vc1 = SimpleNamespace(id=801, name="Voice 1")
+        vc2 = SimpleNamespace(id=802, name="Voice 2")
+        vs1 = SimpleNamespace(channel=vc1, self_mute=False, self_deaf=False, mute=False, deaf=False, self_video=False, self_stream=False)
+        vs2 = SimpleNamespace(channel=vc2, self_mute=False, self_deaf=False, mute=False, deaf=False, self_video=False, self_stream=False)
+        await audit_cog.on_voice_state_update(member, vs1, vs2)
+
+        # 11. Change server settings
+        g_before = SimpleNamespace(name="Old Guild", icon=None, banner=None, verification_level=discord.VerificationLevel.low,
+                                   default_notifications=discord.NotificationLevel.all_messages,
+                                   explicit_content_filter=discord.ContentFilter.disabled, afk_channel=None,
+                                   afk_timeout=300, system_channel=None, rules_channel=None,
+                                   public_updates_channel=None, description=None, vanity_url_code=None, features=[])
+        g_after = SimpleNamespace(id=guild.id, me=guild.me, get_channel=guild.get_channel, name="Scenario Guild", icon=None, banner=None,
+                                  verification_level=discord.VerificationLevel.high,
+                                  default_notifications=discord.NotificationLevel.all_messages,
+                                  explicit_content_filter=discord.ContentFilter.disabled, afk_channel=None,
+                                  afk_timeout=300, system_channel=None, rules_channel=None,
+                                  public_updates_channel=None, description=None, vanity_url_code=None, features=[])
+        await audit_cog.on_guild_update(g_before, g_after)
+
+        # 12. Execute a moderation command (/warn)
+        await warn_cog.warn.callback(warn_cog, _ix(leader), member, "Scenario test warning")
+
+        # Flush delivery queue and verify embeds delivered to #server-logs
+        delivered = await bot.audit_service.process_delivery_queue(max_batch=50)
+        assert delivered >= 11
+        assert server_logs_ch.send.await_count >= 12
+
+        # Verify /modlogs status and /modlogs test
+        await modlogs_cog.status.callback(modlogs_cog, _ix(leader))
+        await modlogs_cog.test_channel.callback(modlogs_cog, _ix(leader))
+    finally:
+        await bot.close()

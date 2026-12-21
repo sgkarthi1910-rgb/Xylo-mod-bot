@@ -46,12 +46,38 @@ class AutoModCog(commands.Cog, name="AutoMod"):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self._blocked_cache: dict[int, tuple[list[str], list[str]]] = {}
+        self._processed_events: dict[str, float] = {}
 
-    @commands.Cog.listener()
-    async def on_message(self, message: discord.Message) -> None:
+    async def _get_blocked_lists(self, guild_id: int) -> tuple[list[str], list[str]]:
+        cached = self._blocked_cache.get(guild_id)
+        if cached is not None:
+            return cached
+        blocked_rows = await self.bot.db.get_blocked_items(guild_id)
+        words = [r["value"] for r in blocked_rows if r["item_type"] == "word"]
+        domains = [r["value"] for r in blocked_rows if r["item_type"] == "domain"]
+        self._blocked_cache[guild_id] = (words, domains)
+        return words, domains
+
+    def _mark_event_processed(self, event_key: str, ttl: float = 30.0) -> bool:
+        import time
+        now = time.monotonic()
+        expired = [k for k, ts in self._processed_events.items() if now - ts > ttl]
+        for k in expired:
+            self._processed_events.pop(k, None)
+        if event_key in self._processed_events:
+            return True
+        self._processed_events[event_key] = now
+        return False
+
+    async def _evaluate_and_handle_message(
+        self, message: discord.Message, event_key: str
+    ) -> None:
         if message.guild is None or not isinstance(message.author, discord.Member):
             return
         if message.author.bot:
+            return
+        if self._mark_event_processed(event_key):
             return
 
         config = await self.bot.db.ensure_automod_config(message.guild.id)
@@ -59,10 +85,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         if AutoModService.is_exempt(message.author, message.channel.id, config, is_whitelisted_member=is_wl):
             return
 
-        blocked_rows = await self.bot.db.get_blocked_items(message.guild.id)
-        blocked_words = [r["value"] for r in blocked_rows if r["item_type"] == "word"]
-        blocked_domains = [r["value"] for r in blocked_rows if r["item_type"] == "domain"]
-
+        blocked_words, blocked_domains = await self._get_blocked_lists(message.guild.id)
         mention_count = len(message.mentions) + len(message.role_mentions) + (
             1 if message.mention_everyone else 0
         )
@@ -80,9 +103,11 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         if match is None:
             return
 
+        deleted = False
         if match.delete_message:
             try:
                 await message.delete()
+                deleted = True
             except discord.HTTPException:
                 pass
 
@@ -99,8 +124,16 @@ class AutoModCog(commands.Cog, name="AutoMod"):
                 evidence=match.evidence,
                 incident_hash=match.incident_hash,
                 channel=message.channel,
+                violation_count=match.violation_count,
+                detected_terms=match.detected_terms,
+                message_deleted=deleted,
             )
         elif self.bot.user:
+            extra = {"Total Violations": str(match.violation_count)}
+            if match.detected_terms:
+                extra["Detected Terms"] = "\n".join(f"- {t}" for t in match.detected_terms[:15])
+            if deleted:
+                extra["Message Action"] = "Deleted"
             await self.bot.logging_service.log_action(
                 guild=message.guild,
                 moderator=self.bot.user,
@@ -112,7 +145,20 @@ class AutoModCog(commands.Cog, name="AutoMod"):
                 severity=match.severity,
                 confidence=match.confidence,
                 evidence=match.evidence,
+                extra_fields=extra,
             )
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        await self._evaluate_and_handle_message(message, f"msg:{message.id}")
+
+    @commands.Cog.listener()
+    async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
+        if before.content == after.content:
+            return
+        await self._evaluate_and_handle_message(
+            after, f"edit:{after.id}:{getattr(after, 'edited_at', '')}"
+        )
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
@@ -301,6 +347,9 @@ class AutoModCog(commands.Cog, name="AutoMod"):
             await self.bot.db.remove_blocked_item(interaction.guild.id, item_type, cleaned)
             msg = f"Removed `{cleaned}` from blocked **{item_type}s**."
 
+        self._blocked_cache.pop(interaction.guild.id, None)
+        self.bot.automod_service.invalidate_blacklist_cache(interaction.guild.id)
+
         await interaction.response.send_message(embed=success_embed("Blacklist Updated", msg))
 
     @automod_group.command(name="test", description="Test a sample message against current AutoMod rules.")
@@ -331,12 +380,18 @@ class AutoModCog(commands.Cog, name="AutoMod"):
             )
             return
 
+        extra_terms = ""
+        if match.detected_terms:
+            extra_terms = (
+                f"\n**Violations Detected:** {match.violation_count}\n"
+                f"**Detected Terms:** {', '.join(match.detected_terms)}"
+            )
         embed = warning_embed(
             f"AutoMod Test: Triggered `{match.rule_name}`",
             f"**Category:** {match.category}\n"
             f"**Severity:** {match.severity.upper()}\n"
             f"**Confidence:** {match.confidence * 100:.0f}%\n"
-            f"**Details:** {match.details}",
+            f"**Details:** {match.details}{extra_terms}",
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 

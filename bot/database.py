@@ -55,6 +55,7 @@ class Database:
                 ("raid_alert_channel_id", "INTEGER"),
                 ("security_alert_channel_id", "INTEGER"),
                 ("log_retention_days", "INTEGER NOT NULL DEFAULT 90"),
+                ("log_categories_config", "TEXT"),
             ],
             "moderation_cases": [
                 ("severity", "TEXT"),
@@ -984,8 +985,83 @@ class Database:
                 "DELETE FROM activity_logs WHERE guild_id = ? AND event_timestamp < ?",
                 (guild_id, cutoff_iso),
             )
+            await self.conn.execute(
+                "DELETE FROM message_snapshots WHERE guild_id = ? AND updated_at < ?",
+                (guild_id, cutoff_iso),
+            )
             await self.conn.commit()
             return cursor.rowcount or 0
+
+    async def upsert_message_snapshot(
+        self,
+        message_id: int,
+        guild_id: int,
+        channel_id: int,
+        author_id: int,
+        author_name: str,
+        content: str,
+        attachments: list[dict[str, Any]],
+        embeds_count: int = 0,
+        reply_to_id: Optional[int] = None,
+        created_at: Optional[str] = None,
+    ) -> None:
+        now = utc_now_iso()
+        await self.execute(
+            """
+            INSERT INTO message_snapshots (
+                message_id, guild_id, channel_id, author_id, author_name,
+                content, attachments, embeds_count, reply_to_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(message_id) DO UPDATE SET
+                content = excluded.content,
+                attachments = excluded.attachments,
+                embeds_count = excluded.embeds_count,
+                updated_at = excluded.updated_at
+            """,
+            (
+                message_id,
+                guild_id,
+                channel_id,
+                author_id,
+                author_name,
+                content,
+                json.dumps(attachments),
+                embeds_count,
+                reply_to_id,
+                created_at or now,
+                now,
+            ),
+        )
+
+    async def get_message_snapshot(self, message_id: int) -> Optional[dict[str, Any]]:
+        return await self.fetchone(
+            "SELECT * FROM message_snapshots WHERE message_id = ?", (message_id,)
+        )
+
+    async def get_message_snapshots(self, message_ids: list[int]) -> dict[int, dict[str, Any]]:
+        if not message_ids:
+            return {}
+        placeholders = ",".join("?" for _ in message_ids)
+        rows = await self.fetchall(
+            f"SELECT * FROM message_snapshots WHERE message_id IN ({placeholders})",
+            tuple(message_ids),
+        )
+        return {int(r["message_id"]): r for r in rows}
+
+    async def get_activity_log_stats(self, guild_id: int) -> dict[str, Any]:
+        total_row = await self.fetchone(
+            "SELECT COUNT(*) AS total, SUM(CASE WHEN delivered = 1 THEN 1 ELSE 0 END) AS delivered FROM activity_logs WHERE guild_id = ?",
+            (guild_id,),
+        )
+        snap_row = await self.fetchone(
+            "SELECT COUNT(*) AS snapshots FROM message_snapshots WHERE guild_id = ?",
+            (guild_id,),
+        )
+        return {
+            "total_logs": int((total_row or {}).get("total") or 0),
+            "delivered_logs": int((total_row or {}).get("delivered") or 0),
+            "cached_snapshots": int((snap_row or {}).get("snapshots") or 0),
+        }
 
     async def backup_database(self, backup_path: Path) -> Path:
         """Create a consistent SQLite hot backup file."""
@@ -997,3 +1073,259 @@ class Database:
             finally:
                 await dest.close()
         return backup_path
+
+    # ------------------------------------------------------------------
+    # Tickets, Welcome, Reaction Roles, Giveaways, Polls & Leveling
+    # ------------------------------------------------------------------
+
+    async def ensure_ticket_config(self, guild_id: int) -> dict[str, Any]:
+        row = await self.fetchone("SELECT * FROM ticket_configs WHERE guild_id = ?", (guild_id,))
+        if row is not None:
+            return row
+        now = utc_now_iso()
+        await self.execute(
+            "INSERT INTO ticket_configs (guild_id, updated_at) VALUES (?, ?)",
+            (guild_id, now),
+        )
+        row = await self.fetchone("SELECT * FROM ticket_configs WHERE guild_id = ?", (guild_id,))
+        assert row is not None
+        return row
+
+    async def update_ticket_config(self, guild_id: int, **fields: Any) -> dict[str, Any]:
+        await self.ensure_ticket_config(guild_id)
+        allowed = {"category_id", "staff_role_id", "transcript_channel_id"}
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if updates:
+            updates["updated_at"] = utc_now_iso()
+            cols = ", ".join(f"{k} = ?" for k in updates)
+            await self.execute(
+                f"UPDATE ticket_configs SET {cols} WHERE guild_id = ?",
+                (*updates.values(), guild_id),
+            )
+        return await self.ensure_ticket_config(guild_id)
+
+    async def create_ticket(
+        self, guild_id: int, channel_id: int, user_id: int, topic: str = "Support"
+    ) -> dict[str, Any]:
+        tid = await self.execute(
+            "INSERT INTO tickets (guild_id, channel_id, user_id, topic, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)",
+            (guild_id, channel_id, user_id, topic, utc_now_iso()),
+        )
+        row = await self.fetchone("SELECT * FROM tickets WHERE ticket_id = ?", (tid,))
+        assert row is not None
+        return row
+
+    async def get_open_ticket_by_channel(self, channel_id: int) -> Optional[dict[str, Any]]:
+        return await self.fetchone(
+            "SELECT * FROM tickets WHERE channel_id = ? AND status = 'open'", (channel_id,)
+        )
+
+    async def get_open_ticket_by_user(self, guild_id: int, user_id: int) -> Optional[dict[str, Any]]:
+        return await self.fetchone(
+            "SELECT * FROM tickets WHERE guild_id = ? AND user_id = ? AND status = 'open'",
+            (guild_id, user_id),
+        )
+
+    async def close_ticket(self, ticket_id: int, closed_by: int) -> None:
+        await self.execute(
+            "UPDATE tickets SET status = 'closed', closed_by = ?, closed_at = ? WHERE ticket_id = ?",
+            (closed_by, utc_now_iso(), ticket_id),
+        )
+
+    async def ensure_welcome_config(self, guild_id: int) -> dict[str, Any]:
+        row = await self.fetchone("SELECT * FROM welcome_configs WHERE guild_id = ?", (guild_id,))
+        if row is not None:
+            return row
+        await self.execute(
+            "INSERT INTO welcome_configs (guild_id, updated_at) VALUES (?, ?)",
+            (guild_id, utc_now_iso()),
+        )
+        row = await self.fetchone("SELECT * FROM welcome_configs WHERE guild_id = ?", (guild_id,))
+        assert row is not None
+        return row
+
+    async def update_welcome_config(self, guild_id: int, **fields: Any) -> dict[str, Any]:
+        await self.ensure_welcome_config(guild_id)
+        allowed = {
+            "welcome_enabled", "welcome_channel_id", "welcome_message",
+            "leave_enabled", "leave_channel_id", "leave_message",
+        }
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if updates:
+            updates["updated_at"] = utc_now_iso()
+            cols = ", ".join(f"{k} = ?" for k in updates)
+            await self.execute(
+                f"UPDATE welcome_configs SET {cols} WHERE guild_id = ?",
+                (*updates.values(), guild_id),
+            )
+        return await self.ensure_welcome_config(guild_id)
+
+    async def add_reaction_role(
+        self, guild_id: int, message_id: int, channel_id: int, emoji: str, role_id: int
+    ) -> None:
+        await self.execute(
+            """
+            INSERT INTO reaction_roles (guild_id, message_id, channel_id, emoji, role_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(guild_id, message_id, emoji) DO UPDATE SET role_id = excluded.role_id
+            """,
+            (guild_id, message_id, channel_id, emoji, role_id, utc_now_iso()),
+        )
+
+    async def remove_reaction_role(self, guild_id: int, message_id: int, emoji: str) -> None:
+        await self.execute(
+            "DELETE FROM reaction_roles WHERE guild_id = ? AND message_id = ? AND emoji = ?",
+            (guild_id, message_id, emoji),
+        )
+
+    async def get_reaction_role(
+        self, guild_id: int, message_id: int, emoji: str
+    ) -> Optional[dict[str, Any]]:
+        return await self.fetchone(
+            "SELECT * FROM reaction_roles WHERE guild_id = ? AND message_id = ? AND emoji = ?",
+            (guild_id, message_id, emoji),
+        )
+
+    async def list_reaction_roles(self, guild_id: int) -> list[dict[str, Any]]:
+        return await self.fetchall(
+            "SELECT * FROM reaction_roles WHERE guild_id = ? ORDER BY id DESC", (guild_id,)
+        )
+
+    async def create_giveaway(
+        self, guild_id: int, channel_id: int, host_id: int, prize: str, winner_count: int, ends_at: str
+    ) -> dict[str, Any]:
+        gid = await self.execute(
+            "INSERT INTO giveaways (guild_id, channel_id, host_id, prize, winner_count, ends_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (guild_id, channel_id, host_id, prize, winner_count, ends_at, utc_now_iso()),
+        )
+        row = await self.fetchone("SELECT * FROM giveaways WHERE giveaway_id = ?", (gid,))
+        assert row is not None
+        return row
+
+    async def set_giveaway_message(self, giveaway_id: int, message_id: int) -> None:
+        await self.execute("UPDATE giveaways SET message_id = ? WHERE giveaway_id = ?", (message_id, giveaway_id))
+
+    async def add_giveaway_entrant(self, giveaway_id: int, user_id: int) -> tuple[bool, int]:
+        row = await self.fetchone("SELECT entrants, ended FROM giveaways WHERE giveaway_id = ?", (giveaway_id,))
+        if row is None or row["ended"]:
+            return False, 0
+        entrants = json.loads(row["entrants"] or "[]")
+        if user_id in entrants:
+            return False, len(entrants)
+        entrants.append(user_id)
+        await self.execute("UPDATE giveaways SET entrants = ? WHERE giveaway_id = ?", (json.dumps(entrants), giveaway_id))
+        return True, len(entrants)
+
+    async def get_giveaway(self, giveaway_id: int) -> Optional[dict[str, Any]]:
+        return await self.fetchone("SELECT * FROM giveaways WHERE giveaway_id = ?", (giveaway_id,))
+
+    async def get_due_giveaways(self, now_iso: str) -> list[dict[str, Any]]:
+        return await self.fetchall(
+            "SELECT * FROM giveaways WHERE ended = 0 AND ends_at <= ?", (now_iso,)
+        )
+
+    async def list_active_giveaways(self, guild_id: int) -> list[dict[str, Any]]:
+        return await self.fetchall(
+            "SELECT * FROM giveaways WHERE guild_id = ? AND ended = 0 ORDER BY ends_at ASC", (guild_id,)
+        )
+
+    async def finish_giveaway(self, giveaway_id: int, winners: list[int]) -> None:
+        await self.execute(
+            "UPDATE giveaways SET ended = 1, winners = ? WHERE giveaway_id = ?",
+            (json.dumps(winners), giveaway_id),
+        )
+
+    async def create_poll(
+        self, guild_id: int, channel_id: int, author_id: int, question: str, options: list[str]
+    ) -> dict[str, Any]:
+        pid = await self.execute(
+            "INSERT INTO polls (guild_id, channel_id, author_id, question, options, votes, created_at) VALUES (?, ?, ?, ?, ?, '{}', ?)",
+            (guild_id, channel_id, author_id, question, json.dumps(options), utc_now_iso()),
+        )
+        row = await self.fetchone("SELECT * FROM polls WHERE poll_id = ?", (pid,))
+        assert row is not None
+        return row
+
+    async def set_poll_message(self, poll_id: int, message_id: int) -> None:
+        await self.execute("UPDATE polls SET message_id = ? WHERE poll_id = ?", (message_id, poll_id))
+
+    async def record_poll_vote(self, poll_id: int, user_id: int, option_idx: int) -> Optional[dict[str, Any]]:
+        row = await self.fetchone("SELECT * FROM polls WHERE poll_id = ?", (poll_id,))
+        if row is None:
+            return None
+        votes: dict[str, int] = json.loads(row["votes"] or "{}")
+        votes[str(user_id)] = option_idx
+        await self.execute("UPDATE polls SET votes = ? WHERE poll_id = ?", (json.dumps(votes), poll_id))
+        row["votes"] = json.dumps(votes)
+        return row
+
+    async def ensure_leveling_config(self, guild_id: int) -> dict[str, Any]:
+        row = await self.fetchone("SELECT * FROM leveling_configs WHERE guild_id = ?", (guild_id,))
+        if row is not None:
+            return row
+        await self.execute(
+            "INSERT INTO leveling_configs (guild_id, updated_at) VALUES (?, ?)",
+            (guild_id, utc_now_iso()),
+        )
+        row = await self.fetchone("SELECT * FROM leveling_configs WHERE guild_id = ?", (guild_id,))
+        assert row is not None
+        return row
+
+    async def update_leveling_config(self, guild_id: int, **fields: Any) -> dict[str, Any]:
+        await self.ensure_leveling_config(guild_id)
+        allowed = {"enabled", "announce_channel_id", "xp_per_message", "cooldown_seconds"}
+        updates = {k: v for k, v in fields.items() if k in allowed}
+        if updates:
+            updates["updated_at"] = utc_now_iso()
+            cols = ", ".join(f"{k} = ?" for k in updates)
+            await self.execute(
+                f"UPDATE leveling_configs SET {cols} WHERE guild_id = ?",
+                (*updates.values(), guild_id),
+            )
+        return await self.ensure_leveling_config(guild_id)
+
+    async def get_user_level(self, guild_id: int, user_id: int) -> dict[str, Any]:
+        row = await self.fetchone(
+            "SELECT * FROM user_levels WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+        )
+        if row is not None:
+            return row
+        await self.execute(
+            "INSERT INTO user_levels (guild_id, user_id, xp, level, total_messages, updated_at) VALUES (?, ?, 0, 0, 0, ?)",
+            (guild_id, user_id, utc_now_iso()),
+        )
+        row = await self.fetchone(
+            "SELECT * FROM user_levels WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)
+        )
+        assert row is not None
+        return row
+
+    async def add_user_xp(self, guild_id: int, user_id: int, xp_delta: int) -> tuple[dict[str, Any], bool]:
+        cur = await self.get_user_level(guild_id, user_id)
+        new_xp = max(0, int(cur["xp"]) + xp_delta)
+        old_level = int(cur["level"])
+        # Level formula: level = floor(sqrt(xp / 100))
+        new_level = int((new_xp / 100) ** 0.5)
+        new_msgs = int(cur["total_messages"]) + 1
+        await self.execute(
+            "UPDATE user_levels SET xp = ?, level = ?, total_messages = ?, updated_at = ? WHERE guild_id = ? AND user_id = ?",
+            (new_xp, new_level, new_msgs, utc_now_iso(), guild_id, user_id),
+        )
+        updated = await self.get_user_level(guild_id, user_id)
+        return updated, new_level > old_level
+
+    async def set_user_xp(self, guild_id: int, user_id: int, xp: int) -> dict[str, Any]:
+        await self.get_user_level(guild_id, user_id)
+        xp = max(0, int(xp))
+        level = int((xp / 100) ** 0.5)
+        await self.execute(
+            "UPDATE user_levels SET xp = ?, level = ?, updated_at = ? WHERE guild_id = ? AND user_id = ?",
+            (xp, level, utc_now_iso(), guild_id, user_id),
+        )
+        return await self.get_user_level(guild_id, user_id)
+
+    async def get_leaderboard(self, guild_id: int, limit: int = 10) -> list[dict[str, Any]]:
+        return await self.fetchall(
+            "SELECT * FROM user_levels WHERE guild_id = ? ORDER BY xp DESC LIMIT ?",
+            (guild_id, max(1, min(limit, 50))),
+        )

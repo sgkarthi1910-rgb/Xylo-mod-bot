@@ -22,6 +22,18 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         self.bot = bot
         self._deleted_messages: dict[int, dict[str, Any]] = {}
         self._edited_messages: dict[int, dict[str, Any]] = {}
+        self._removed_reactions: dict[int, dict[str, Any]] = {}
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
+        if payload.guild_id is None:
+            return
+        self._removed_reactions[payload.channel_id] = {
+            "user_id": payload.user_id,
+            "message_id": payload.message_id,
+            "emoji": str(payload.emoji),
+            "removed_at": datetime.now(timezone.utc),
+        }
 
     @commands.Cog.listener()
     async def on_message_delete(self, message: discord.Message) -> None:
@@ -391,6 +403,29 @@ class InformationCog(commands.Cog, name="Moderation Information"):
         embed.add_field(name="After", value=data["after"][:1024], inline=False)
         embed.set_thumbnail(url=data["author_avatar"])
         embed.timestamp = data["edited_at"]
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(name="reactionsnipe", description="Show the most recently removed reaction in this channel.")
+    @app_commands.checks.cooldown(1, 3.0)
+    @require_staff_level(StaffLevel.TRIAL_MODERATOR)
+    async def reactionsnipe(self, interaction: discord.Interaction) -> None:
+        if interaction.channel is None:
+            return
+        data = self._removed_reactions.get(interaction.channel.id)
+        if not data:
+            await interaction.response.send_message(
+                embed=info_embed("Nothing to Reaction-Snipe", "No recently removed reactions recorded in this channel."),
+                ephemeral=True,
+            )
+            return
+
+        embed = info_embed(
+            "Removed Reaction",
+            f"**User:** <@{data['user_id']}> (`{data['user_id']}`)\n"
+            f"**Emoji:** {data['emoji']}\n"
+            f"**Message ID:** `{data['message_id']}`",
+        )
+        embed.timestamp = data["removed_at"]
         await interaction.response.send_message(embed=embed)
 
 

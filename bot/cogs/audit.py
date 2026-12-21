@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -10,6 +12,20 @@ import discord
 from discord.ext import commands, tasks
 
 logger = logging.getLogger("modbot.audit_cog")
+
+URL_PATTERN = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
+DANGEROUS_PERMISSIONS = {
+    "administrator",
+    "manage_guild",
+    "manage_roles",
+    "manage_channels",
+    "manage_webhooks",
+    "ban_members",
+    "kick_members",
+    "mention_everyone",
+    "manage_messages",
+    "moderate_members",
+}
 
 
 class AuditCog(commands.Cog, name="Audit Logging"):
@@ -67,28 +83,97 @@ class AuditCog(commands.Cog, name="Audit Logging"):
     async def on_message(self, message: discord.Message) -> None:
         if message.guild is None or message.author.bot:
             return
-        if isinstance(message.channel, discord.Thread):
-            await self.bot.audit_service.record_and_dispatch(
-                guild=message.guild,
-                category="messages",
-                event_type="thread_reply",
-                title="Thread Reply",
-                actor_id=message.author.id,
-                channel_id=message.channel.id,
+
+        attachments_meta = [
+            {"filename": a.filename, "url": a.url} for a in getattr(message, "attachments", [])
+        ]
+        reply_to_id = (
+            message.reference.message_id
+            if getattr(message, "reference", None) and message.reference.message_id
+            else None
+        )
+        try:
+            await self.bot.db.upsert_message_snapshot(
                 message_id=message.id,
-                after_state=(message.content or "*[Attachment/Embed]*")[:1000],
-                dedup_key=f"thread_msg:{message.id}",
-                dispatch_to_discord=False,
+                guild_id=message.guild.id,
+                channel_id=message.channel.id,
+                author_id=message.author.id,
+                author_name=str(message.author),
+                content=message.content or "",
+                attachments=attachments_meta,
+                embeds_count=len(getattr(message, "embeds", [])),
+                reply_to_id=reply_to_id,
+                created_at=message.created_at.isoformat() if message.created_at else None,
             )
+        except Exception as exc:
+            logger.debug("Failed to persist message snapshot %s: %s", message.id, exc)
+
+        is_thread = isinstance(message.channel, discord.Thread)
+        att_text = ", ".join(f"{a['filename']} ({a['url']})" for a in attachments_meta) if attachments_meta else None
+        content_preview = (message.content or "*[Attachment/Embed only]*")[:1000]
+        await self.bot.audit_service.record_and_dispatch(
+            guild=message.guild,
+            category="messages",
+            event_type="thread_reply" if is_thread else "message_sent",
+            title="Thread Reply Sent" if is_thread else "Message Sent",
+            actor_id=message.author.id,
+            channel_id=message.channel.id,
+            message_id=message.id,
+            after_state=content_preview,
+            evidence_metadata={
+                "AUTHOR": f"{message.author} ({message.author.id})",
+                "CHANNEL": f"#{getattr(message.channel, 'name', message.channel.id)}",
+                "ATTACHMENTS": att_text,
+                "REPLY TO": f"`{reply_to_id}`" if reply_to_id else None,
+                "TIME": message.created_at.isoformat() if message.created_at else None,
+            },
+            dedup_key=f"msg_sent:{message.id}",
+        )
 
     @commands.Cog.listener()
     async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
         if before.guild is None or before.author.bot:
             return
-        if before.content == after.content and before.pinned == after.pinned:
+
+        before_atts = [(a.filename, a.url) for a in getattr(before, "attachments", [])]
+        after_atts = [(a.filename, a.url) for a in getattr(after, "attachments", [])]
+        before_links = set(URL_PATTERN.findall(before.content or ""))
+        after_links = set(URL_PATTERN.findall(after.content or ""))
+        before_flags = getattr(getattr(before, "flags", None), "value", 0)
+        after_flags = getattr(getattr(after, "flags", None), "value", 0)
+        before_embeds = len(getattr(before, "embeds", []))
+        after_embeds = len(getattr(after, "embeds", []))
+
+        content_changed = before.content != after.content
+        pin_changed = before.pinned != after.pinned
+        att_changed = before_atts != after_atts
+        embed_changed = before_embeds != after_embeds
+        flags_changed = before_flags != after_flags
+
+        if not (content_changed or pin_changed or att_changed or embed_changed or flags_changed):
             return
 
-        if before.pinned != after.pinned:
+        try:
+            await self.bot.db.upsert_message_snapshot(
+                message_id=after.id,
+                guild_id=after.guild.id,
+                channel_id=after.channel.id,
+                author_id=after.author.id,
+                author_name=str(after.author),
+                content=after.content or "",
+                attachments=[{"filename": fn, "url": u} for fn, u in after_atts],
+                embeds_count=after_embeds,
+                reply_to_id=(
+                    after.reference.message_id
+                    if getattr(after, "reference", None) and after.reference.message_id
+                    else None
+                ),
+                created_at=after.created_at.isoformat() if after.created_at else None,
+            )
+        except Exception as exc:
+            logger.debug("Failed to update message snapshot %s: %s", after.id, exc)
+
+        if pin_changed:
             ev = "message_pin" if after.pinned else "message_unpin"
             await self.bot.audit_service.record_and_dispatch(
                 guild=before.guild,
@@ -101,8 +186,31 @@ class AuditCog(commands.Cog, name="Audit Logging"):
                 after_state=(after.content or "*[No text]*")[:1000],
                 dedup_key=f"{ev}:{after.id}:{after.pinned}",
             )
-            return
+            if not (content_changed or att_changed or embed_changed or flags_changed):
+                return
 
+        changes: list[str] = []
+        if content_changed:
+            changes.append("Text content modified")
+        if att_changed:
+            added_a = [fn for fn, _ in after_atts if (fn, _) not in before_atts]
+            removed_a = [fn for fn, _ in before_atts if (fn, _) not in after_atts]
+            if added_a:
+                changes.append(f"Attachments added: {', '.join(added_a)}")
+            if removed_a:
+                changes.append(f"Attachments removed: {', '.join(removed_a)}")
+        if embed_changed:
+            changes.append(f"Embeds: {before_embeds} -> {after_embeds}")
+        added_links = after_links - before_links
+        removed_links = before_links - after_links
+        if added_links:
+            changes.append(f"Links added: {', '.join(sorted(added_links)[:3])}")
+        if removed_links:
+            changes.append(f"Links removed: {', '.join(sorted(removed_links)[:3])}")
+        if flags_changed:
+            changes.append(f"Flags: {before_flags} -> {after_flags}")
+
+        edit_ts = (after.edited_at or datetime.now(timezone.utc)).isoformat()
         await self.bot.audit_service.record_and_dispatch(
             guild=before.guild,
             category="messages",
@@ -114,11 +222,13 @@ class AuditCog(commands.Cog, name="Audit Logging"):
             before_state=before.content or "*[Unavailable / Empty]*",
             after_state=after.content or "*[Empty]*",
             evidence_metadata={
-                "EDITOR": f"{before.author} ({before.author.id})",
+                "CHANGES": "; ".join(changes) or "Metadata updated",
+                "AUTHOR": f"{before.author} ({before.author.id})",
                 "CHANNEL": f"#{getattr(before.channel, 'name', before.channel.id)}",
-                "CREATED": before.created_at.isoformat(),
+                "MESSAGE ID": f"`{before.id}`",
+                "TIME": edit_ts,
             },
-            dedup_key=f"edit:{before.id}:{after.edited_at}",
+            dedup_key=f"edit:{before.id}:{edit_ts}",
         )
 
     @commands.Cog.listener()
@@ -133,18 +243,49 @@ class AuditCog(commands.Cog, name="Audit Logging"):
         if cached is not None and cached.author.bot:
             return
 
-        actor_id, audit_id = await self.bot.audit_service.find_audit_actor(
+        snapshot = None
+        if cached is None:
+            snapshot = await self.bot.db.get_message_snapshot(payload.message_id)
+
+        target_author_id = (
+            cached.author.id if cached else (int(snapshot["author_id"]) if snapshot else None)
+        )
+        actor_id, audit_id, reason = await self.bot.audit_service.find_audit_details(
             guild,
             discord.AuditLogAction.message_delete,
-            target_id=cached.author.id if cached else None,
+            target_id=target_author_id,
+            wait_for_delay=True,
         )
-        attachments = [a.filename for a in cached.attachments] if cached else []
-        embeds_cnt = len(cached.embeds) if cached else 0
-        before_text = (
-            (cached.content or "*[No text content]*")
-            if cached is not None
-            else "*[Content unavailable — message not in cache]*"
-        )
+
+        if cached is not None:
+            attachments = [f"{a.filename} ({a.url})" for a in cached.attachments]
+            embeds_cnt = len(cached.embeds)
+            before_text = cached.content or "*[No text content]*"
+            created_ts = cached.created_at.isoformat() if cached.created_at else None
+            reply_id = (
+                cached.reference.message_id
+                if getattr(cached, "reference", None) and cached.reference.message_id
+                else None
+            )
+            source = "gateway_cache"
+        elif snapshot is not None:
+            try:
+                att_list = json.loads(snapshot.get("attachments") or "[]")
+            except (json.JSONDecodeError, TypeError):
+                att_list = []
+            attachments = [f"{a.get('filename', '?')} ({a.get('url', '')})" for a in att_list]
+            embeds_cnt = int(snapshot.get("embeds_count") or 0)
+            before_text = snapshot.get("content") or "*[No text content]*"
+            created_ts = snapshot.get("created_at")
+            reply_id = snapshot.get("reply_to_id")
+            source = "persistent_snapshot"
+        else:
+            attachments = []
+            embeds_cnt = 0
+            before_text = "*[Content unavailable — message predates snapshot cache]*"
+            created_ts = None
+            reply_id = None
+            source = "unavailable"
 
         await self.bot.audit_service.record_and_dispatch(
             guild=guild,
@@ -152,7 +293,7 @@ class AuditCog(commands.Cog, name="Audit Logging"):
             event_type="message_delete",
             title="Message Deleted",
             actor_id=actor_id,
-            target_id=cached.author.id if cached else None,
+            target_id=target_author_id,
             channel_id=payload.channel_id,
             message_id=payload.message_id,
             before_state=before_text,
@@ -160,9 +301,14 @@ class AuditCog(commands.Cog, name="Audit Logging"):
             evidence_metadata={
                 "attachments": ", ".join(attachments) if attachments else None,
                 "embeds": embeds_cnt if embeds_cnt else None,
-                "created_at": cached.created_at.isoformat() if cached else None,
+                "reply_to": f"`{reply_id}`" if reply_id else None,
+                "created_at": created_ts,
+                "cache_source": source,
+                "reason": reason,
             },
             dedup_key=f"del:{payload.message_id}",
+            severity="medium",
+            show_unknown_actor=True,
         )
 
     @commands.Cog.listener()
@@ -173,9 +319,27 @@ class AuditCog(commands.Cog, name="Audit Logging"):
         if guild is None:
             return
 
-        actor_id, audit_id = await self.bot.audit_service.find_audit_actor(
-            guild, discord.AuditLogAction.message_bulk_delete
+        actor_id, audit_id, reason = await self.bot.audit_service.find_audit_details(
+            guild, discord.AuditLogAction.message_bulk_delete, wait_for_delay=True
         )
+        snapshots = await self.bot.db.get_message_snapshots(list(payload.message_ids))
+        cached_map = {m.id: m for m in payload.cached_messages}
+        sample_lines: list[str] = []
+        for mid in list(payload.message_ids)[:5]:
+            if mid in cached_map:
+                m = cached_map[mid]
+                sample_lines.append(f"• `{mid}` <@{m.author.id}>: {(m.content or '[no text]')[:80]}")
+            elif mid in snapshots:
+                s = snapshots[mid]
+                sample_lines.append(f"• `{mid}` <@{s['author_id']}>: {(s['content'] or '[no text]')[:80]}")
+
+        summary = (
+            f"Deleted {len(payload.message_ids)} message(s) "
+            f"({len(payload.cached_messages)} in RAM cache, {len(snapshots)} in DB snapshots)."
+        )
+        if sample_lines:
+            summary += "\n" + "\n".join(sample_lines)
+
         await self.bot.audit_service.record_and_dispatch(
             guild=guild,
             category="messages",
@@ -183,10 +347,12 @@ class AuditCog(commands.Cog, name="Audit Logging"):
             title="Bulk Messages Deleted",
             actor_id=actor_id,
             channel_id=payload.channel_id,
-            before_state=f"Deleted {len(payload.message_ids)} message(s) ({len(payload.cached_messages)} cached).",
+            before_state=summary,
             audit_log_id=audit_id,
-            evidence_metadata={"count": len(payload.message_ids)},
+            evidence_metadata={"count": len(payload.message_ids), "reason": reason},
             dedup_key=f"bulkdel:{payload.channel_id}:{len(payload.message_ids)}",
+            severity="high",
+            show_unknown_actor=True,
         )
 
     @commands.Cog.listener()
@@ -306,8 +472,8 @@ class AuditCog(commands.Cog, name="Audit Logging"):
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
-        actor_id, audit_id = await self.bot.audit_service.find_audit_actor(
-            member.guild, discord.AuditLogAction.kick, target_id=member.id
+        actor_id, audit_id, reason = await self.bot.audit_service.find_audit_details(
+            member.guild, discord.AuditLogAction.kick, target_id=member.id, wait_for_delay=True
         )
         is_kick = actor_id is not None
         await self.bot.audit_service.record_and_dispatch(
@@ -319,7 +485,9 @@ class AuditCog(commands.Cog, name="Audit Logging"):
             target_id=member.id,
             before_state=f"Roles: {', '.join(r.name for r in member.roles if not r.is_default()) or 'None'}",
             audit_log_id=audit_id,
+            evidence_metadata={"reason": reason} if reason else None,
             dedup_key=f"leave:{member.guild.id}:{member.id}",
+            severity="high" if is_kick else "low",
         )
 
     @commands.Cog.listener()
@@ -404,20 +572,28 @@ class AuditCog(commands.Cog, name="Audit Logging"):
                 )
 
         if before.timed_out_until != after.timed_out_until:
-            actor_id, audit_id = await self.bot.audit_service.find_audit_actor(
-                guild, discord.AuditLogAction.member_update, target_id=after.id
+            actor_id, audit_id, reason = await self.bot.audit_service.find_audit_details(
+                guild, discord.AuditLogAction.member_update, target_id=after.id, wait_for_delay=True
             )
-            is_set = after.timed_out_until is not None
+            if before.timed_out_until is not None and after.timed_out_until is not None:
+                ev, title = "timeout_update", "Member Timeout Duration Changed"
+            elif after.timed_out_until is not None:
+                ev, title = "timeout_add", "Member Timeout Added"
+            else:
+                ev, title = "timeout_remove", "Member Timeout Removed"
             await self.bot.audit_service.record_and_dispatch(
                 guild=guild,
                 category="moderation",
-                event_type="timeout_add" if is_set else "timeout_remove",
-                title="Member Timeout Added" if is_set else "Member Timeout Removed",
+                event_type=ev,
+                title=title,
                 actor_id=actor_id,
                 target_id=after.id,
                 before_state=str(before.timed_out_until or "None"),
                 after_state=str(after.timed_out_until or "None"),
                 audit_log_id=audit_id,
+                evidence_metadata={"reason": reason} if reason else None,
+                severity="medium",
+                show_unknown_actor=True,
             )
 
         if before.premium_since != after.premium_since:
@@ -521,26 +697,55 @@ class AuditCog(commands.Cog, name="Audit Logging"):
     async def on_guild_role_update(self, before: discord.Role, after: discord.Role) -> None:
         diffs_before: list[str] = []
         diffs_after: list[str] = []
+        severity = "low"
         if before.name != after.name:
             diffs_before.append(f"Name: {before.name}")
             diffs_after.append(f"Name: {after.name}")
         if before.color != after.color:
             diffs_before.append(f"Color: {before.color}")
             diffs_after.append(f"Color: {after.color}")
-        if before.permissions != after.permissions:
-            diffs_before.append(f"Perms: {before.permissions.value}")
-            diffs_after.append(f"Perms: {after.permissions.value}")
         if before.position != after.position:
             diffs_before.append(f"Position: {before.position}")
             diffs_after.append(f"Position: {after.position}")
         if before.hoist != after.hoist:
             diffs_before.append(f"Hoisted: {before.hoist}")
             diffs_after.append(f"Hoisted: {after.hoist}")
-        if not diffs_before:
+        if before.mentionable != after.mentionable:
+            diffs_before.append(f"Mentionable: {before.mentionable}")
+            diffs_after.append(f"Mentionable: {after.mentionable}")
+        if getattr(before, "display_icon", None) != getattr(after, "display_icon", None):
+            diffs_before.append(f"Icon: {getattr(before, 'display_icon', None)}")
+            diffs_after.append(f"Icon: {getattr(after, 'display_icon', None)}")
+
+        dangerous_changes: list[str] = []
+        if before.permissions != after.permissions:
+            enabled_perms: list[str] = []
+            disabled_perms: list[str] = []
+            for perm, after_val in after.permissions:
+                before_val = getattr(before.permissions, perm, False)
+                if before_val != after_val:
+                    label = perm.replace("_", " ").title()
+                    if after_val:
+                        enabled_perms.append(f"+{label}")
+                    else:
+                        disabled_perms.append(f"-{label}")
+                    if perm in DANGEROUS_PERMISSIONS:
+                        dangerous_changes.append(f"{'+' if after_val else '-'}{label}")
+                        if perm == "administrator":
+                            severity = "critical"
+                        elif severity != "critical":
+                            severity = "high"
+
+            if enabled_perms:
+                diffs_after.append(f"Enabled: {', '.join(enabled_perms)}")
+            if disabled_perms:
+                diffs_before.append(f"Disabled: {', '.join(disabled_perms)}")
+
+        if not diffs_before and not diffs_after:
             return
 
-        actor_id, audit_id = await self.bot.audit_service.find_audit_actor(
-            after.guild, discord.AuditLogAction.role_update, target_id=after.id
+        actor_id, audit_id, reason = await self.bot.audit_service.find_audit_details(
+            after.guild, discord.AuditLogAction.role_update, target_id=after.id, wait_for_delay=True
         )
         await self.bot.audit_service.record_and_dispatch(
             guild=after.guild,
@@ -548,9 +753,15 @@ class AuditCog(commands.Cog, name="Audit Logging"):
             event_type="role_update",
             title=f"Role Updated: @{after.name}",
             actor_id=actor_id,
-            before_state=" | ".join(diffs_before),
-            after_state=" | ".join(diffs_after),
+            before_state=" | ".join(diffs_before) if diffs_before else "No prior restrictions",
+            after_state=" | ".join(diffs_after) if diffs_after else "No new permissions",
             audit_log_id=audit_id,
+            evidence_metadata={
+                "dangerous_permissions": ", ".join(dangerous_changes) if dangerous_changes else None,
+                "reason": reason,
+            },
+            severity=severity,
+            show_unknown_actor=True,
         )
 
     # ------------------------------------------------------------------
@@ -591,6 +802,34 @@ class AuditCog(commands.Cog, name="Audit Logging"):
             audit_log_id=audit_id,
         )
 
+    @staticmethod
+    def _diff_channel_overwrites(
+        before_ov: dict[Any, discord.PermissionOverwrite],
+        after_ov: dict[Any, discord.PermissionOverwrite],
+    ) -> tuple[list[str], list[str]]:
+        b_lines: list[str] = []
+        a_lines: list[str] = []
+        all_targets = set(before_ov.keys()) | set(after_ov.keys())
+        for target in all_targets:
+            t_name = getattr(target, "name", str(getattr(target, "id", target)))
+            bo = before_ov.get(target)
+            ao = after_ov.get(target)
+            if bo is None and ao is not None:
+                a_lines.append(f"Overwrite added for {t_name}")
+            elif ao is None and bo is not None:
+                b_lines.append(f"Overwrite removed for {t_name}")
+            elif bo is not None and ao is not None and bo != ao:
+                changes: list[str] = []
+                for perm, a_val in ao:
+                    b_val = getattr(bo, perm, None)
+                    if b_val != a_val:
+                        state = "Allow" if a_val is True else ("Deny" if a_val is False else "Inherit")
+                        changes.append(f"{perm}={state}")
+                if changes:
+                    b_lines.append(f"{t_name} permissions modified")
+                    a_lines.append(f"{t_name}: {', '.join(changes[:8])}")
+        return b_lines, a_lines
+
     @commands.Cog.listener()
     async def on_guild_channel_update(
         self, before: discord.abc.GuildChannel, after: discord.abc.GuildChannel
@@ -603,9 +842,16 @@ class AuditCog(commands.Cog, name="Audit Logging"):
         if before.category != after.category:
             b_diffs.append(f"Category: {before.category}")
             a_diffs.append(f"Category: {after.category}")
+        if getattr(before, "position", None) != getattr(after, "position", None):
+            b_diffs.append(f"Position: {getattr(before, 'position', None)}")
+            a_diffs.append(f"Position: {getattr(after, 'position', None)}")
+        if getattr(before, "type", None) != getattr(after, "type", None):
+            b_diffs.append(f"Type: {getattr(before, 'type', None)}")
+            a_diffs.append(f"Type: {getattr(after, 'type', None)}")
         if before.overwrites != after.overwrites:
-            b_diffs.append(f"Overwrites count: {len(before.overwrites)}")
-            a_diffs.append(f"Overwrites count: {len(after.overwrites)}")
+            ov_b, ov_a = self._diff_channel_overwrites(before.overwrites, after.overwrites)
+            b_diffs.extend(ov_b)
+            a_diffs.extend(ov_a)
         if isinstance(before, discord.TextChannel) and isinstance(after, discord.TextChannel):
             if before.topic != after.topic:
                 b_diffs.append(f"Topic: {before.topic or 'None'}")
@@ -613,6 +859,9 @@ class AuditCog(commands.Cog, name="Audit Logging"):
             if before.slowmode_delay != after.slowmode_delay:
                 b_diffs.append(f"Slowmode: {before.slowmode_delay}s")
                 a_diffs.append(f"Slowmode: {after.slowmode_delay}s")
+            if before.nsfw != after.nsfw:
+                b_diffs.append(f"NSFW: {before.nsfw}")
+                a_diffs.append(f"NSFW: {after.nsfw}")
         if isinstance(before, discord.VoiceChannel) and isinstance(after, discord.VoiceChannel):
             if before.bitrate != after.bitrate:
                 b_diffs.append(f"Bitrate: {before.bitrate}")
@@ -620,11 +869,11 @@ class AuditCog(commands.Cog, name="Audit Logging"):
             if before.user_limit != after.user_limit:
                 b_diffs.append(f"User limit: {before.user_limit}")
                 a_diffs.append(f"User limit: {after.user_limit}")
-        if not b_diffs:
+        if not b_diffs and not a_diffs:
             return
 
-        actor_id, audit_id = await self.bot.audit_service.find_audit_actor(
-            after.guild, discord.AuditLogAction.channel_update, target_id=after.id
+        actor_id, audit_id, reason = await self.bot.audit_service.find_audit_details(
+            after.guild, discord.AuditLogAction.channel_update, target_id=after.id, wait_for_delay=True
         )
         await self.bot.audit_service.record_and_dispatch(
             guild=after.guild,
@@ -636,6 +885,9 @@ class AuditCog(commands.Cog, name="Audit Logging"):
             before_state=" | ".join(b_diffs),
             after_state=" | ".join(a_diffs),
             audit_log_id=audit_id,
+            evidence_metadata={"reason": reason} if reason else None,
+            severity="medium",
+            show_unknown_actor=True,
         )
 
     @commands.Cog.listener()
@@ -697,13 +949,18 @@ class AuditCog(commands.Cog, name="Audit Logging"):
         attrs = (
             ("name", "Name"),
             ("icon", "Icon"),
+            ("banner", "Banner"),
             ("verification_level", "Verification"),
             ("default_notifications", "Notifications"),
             ("explicit_content_filter", "Content Filter"),
             ("afk_channel", "AFK Channel"),
             ("afk_timeout", "AFK Timeout"),
+            ("system_channel", "System Channel"),
+            ("rules_channel", "Rules Channel"),
+            ("public_updates_channel", "Community Updates Channel"),
             ("description", "Description"),
             ("vanity_url_code", "Vanity URL"),
+            ("features", "Features"),
         )
         for attr, label in attrs:
             bv = getattr(before, attr, None)
@@ -714,8 +971,8 @@ class AuditCog(commands.Cog, name="Audit Logging"):
         if not b_diffs:
             return
 
-        actor_id, audit_id = await self.bot.audit_service.find_audit_actor(
-            after, discord.AuditLogAction.guild_update
+        actor_id, audit_id, reason = await self.bot.audit_service.find_audit_details(
+            after, discord.AuditLogAction.guild_update, wait_for_delay=True
         )
         await self.bot.audit_service.record_and_dispatch(
             guild=after,
@@ -726,6 +983,9 @@ class AuditCog(commands.Cog, name="Audit Logging"):
             before_state=" | ".join(b_diffs),
             after_state=" | ".join(a_diffs),
             audit_log_id=audit_id,
+            evidence_metadata={"reason": reason} if reason else None,
+            severity="medium",
+            show_unknown_actor=True,
         )
 
     @commands.Cog.listener()
@@ -766,6 +1026,30 @@ class AuditCog(commands.Cog, name="Audit Logging"):
         )
 
     @commands.Cog.listener()
+    async def on_scheduled_event_update(
+        self, before: discord.ScheduledEvent, after: discord.ScheduledEvent
+    ) -> None:
+        b_diffs: list[str] = []
+        a_diffs: list[str] = []
+        for attr, label in (("name", "Name"), ("status", "Status"), ("start_time", "Start"), ("location", "Location")):
+            bv = getattr(before, attr, None)
+            av = getattr(after, attr, None)
+            if bv != av:
+                b_diffs.append(f"{label}: {bv}")
+                a_diffs.append(f"{label}: {av}")
+        if not b_diffs:
+            return
+        await self.bot.audit_service.record_and_dispatch(
+            guild=after.guild,
+            category="server",
+            event_type="scheduled_event_update",
+            title=f"Scheduled Event Updated: {after.name}",
+            actor_id=after.creator_id,
+            before_state=" | ".join(b_diffs),
+            after_state=" | ".join(a_diffs),
+        )
+
+    @commands.Cog.listener()
     async def on_scheduled_event_delete(self, event: discord.ScheduledEvent) -> None:
         await self.bot.audit_service.record_and_dispatch(
             guild=event.guild,
@@ -773,6 +1057,53 @@ class AuditCog(commands.Cog, name="Audit Logging"):
             event_type="scheduled_event_delete",
             title=f"Scheduled Event Deleted: {event.name}",
             before_state=f"Scheduled for: {event.start_time.isoformat()}",
+        )
+
+    # ------------------------------------------------------------------
+    # 5b. Invite Activity Logs
+    # ------------------------------------------------------------------
+
+    @commands.Cog.listener()
+    async def on_invite_create(self, invite: discord.Invite) -> None:
+        if invite.guild is None or not isinstance(invite.guild, discord.Guild):
+            return
+        inviter_id = invite.inviter.id if invite.inviter else None
+        if inviter_id is None:
+            inviter_id, audit_id = await self.bot.audit_service.find_audit_actor(
+                invite.guild, discord.AuditLogAction.invite_create
+            )
+        else:
+            audit_id = None
+        await self.bot.audit_service.record_and_dispatch(
+            guild=invite.guild,
+            category="invites",
+            event_type="invite_create",
+            title=f"Invite Created: {invite.code}",
+            actor_id=inviter_id,
+            channel_id=invite.channel.id if invite.channel else None,
+            after_state=f"Code: `{invite.code}` | Max Uses: {invite.max_uses or 'Unlimited'} | Max Age: {invite.max_age or 'Never'}s | Temporary: {invite.temporary}",
+            audit_log_id=audit_id,
+            dedup_key=f"inv_create:{invite.code}",
+        )
+
+    @commands.Cog.listener()
+    async def on_invite_delete(self, invite: discord.Invite) -> None:
+        if invite.guild is None or not isinstance(invite.guild, discord.Guild):
+            return
+        actor_id, audit_id = await self.bot.audit_service.find_audit_actor(
+            invite.guild, discord.AuditLogAction.invite_delete, wait_for_delay=True
+        )
+        await self.bot.audit_service.record_and_dispatch(
+            guild=invite.guild,
+            category="invites",
+            event_type="invite_delete",
+            title=f"Invite Deleted / Expired: {invite.code}",
+            actor_id=actor_id,
+            channel_id=invite.channel.id if invite.channel else None,
+            before_state=f"Code: `{invite.code}`",
+            audit_log_id=audit_id,
+            dedup_key=f"inv_del:{invite.code}",
+            show_unknown_actor=True,
         )
 
     @commands.Cog.listener()
@@ -839,6 +1170,8 @@ class AuditCog(commands.Cog, name="Audit Logging"):
     ) -> None:
         guild = member.guild
         if before.channel != after.channel:
+            actor_id: Optional[int] = member.id
+            audit_id: Optional[int] = None
             if before.channel is None and after.channel is not None:
                 ev, title = "voice_join", "Joined Voice Channel"
                 ch_id = after.channel.id
@@ -847,22 +1180,34 @@ class AuditCog(commands.Cog, name="Audit Logging"):
                 ev, title = "voice_leave", "Left Voice Channel"
                 ch_id = before.channel.id
                 b_txt, a_txt = f"#{before.channel.name}", "None"
+                mod_id, mod_audit = await self.bot.audit_service.find_audit_actor(
+                    guild, discord.AuditLogAction.member_disconnect, max_age_seconds=5.0
+                )
+                if mod_id is not None:
+                    actor_id, audit_id = mod_id, mod_audit
             else:
-                ev, title = "voice_switch", "Switched Voice Channel"
+                ev, title = "voice_switch", "Moved / Switched Voice Channel"
                 ch_id = after.channel.id if after.channel else None
                 b_txt = f"#{before.channel.name}" if before.channel else "None"
                 a_txt = f"#{after.channel.name}" if after.channel else "None"
+                mod_id, mod_audit = await self.bot.audit_service.find_audit_actor(
+                    guild, discord.AuditLogAction.member_move, max_age_seconds=5.0
+                )
+                if mod_id is not None:
+                    actor_id, audit_id = mod_id, mod_audit
 
             await self.bot.audit_service.record_and_dispatch(
                 guild=guild,
                 category="voice",
                 event_type=ev,
                 title=title,
-                actor_id=member.id,
+                actor_id=actor_id,
+                target_id=member.id,
                 channel_id=ch_id,
                 before_state=b_txt,
                 after_state=a_txt,
-                dispatch_to_discord=False,
+                audit_log_id=audit_id,
+                dispatch_to_discord=True,
             )
 
         voice_flags = (
@@ -877,16 +1222,26 @@ class AuditCog(commands.Cog, name="Audit Logging"):
             bv = getattr(before, attr, False)
             av = getattr(after, attr, False)
             if bv != av:
+                v_actor = member.id
+                v_audit = None
+                if attr in ("mute", "deaf"):
+                    mod_id, mod_audit = await self.bot.audit_service.find_audit_actor(
+                        guild, discord.AuditLogAction.member_update, target_id=member.id, max_age_seconds=5.0
+                    )
+                    if mod_id is not None:
+                        v_actor, v_audit = mod_id, mod_audit
                 await self.bot.audit_service.record_and_dispatch(
                     guild=guild,
                     category="voice",
                     event_type=f"voice_{attr}",
                     title=f"Voice {label} {'Enabled' if av else 'Disabled'}",
-                    actor_id=member.id,
+                    actor_id=v_actor,
+                    target_id=member.id,
                     channel_id=after.channel.id if after.channel else None,
                     before_state=str(bv),
                     after_state=str(av),
-                    dispatch_to_discord=False,
+                    audit_log_id=v_audit,
+                    dispatch_to_discord=True,
                 )
 
 

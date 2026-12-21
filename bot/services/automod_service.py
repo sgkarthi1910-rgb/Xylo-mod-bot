@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import re
 import time
-from collections import defaultdict, deque
+import unicodedata
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -57,6 +58,16 @@ class AutoModMatch:
     evidence: str = ""
     delete_message: bool = True
     incident_hash: str = ""
+    violation_count: int = 1
+    detected_terms: tuple[str, ...] = ()
+
+
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff\u00ad]")
+_HOMOGLYPH_MAP = str.maketrans({
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "у": "y", "і": "i", "к": "k", "м": "m", "т": "t",
+    "α": "a", "β": "b", "ε": "e", "ι": "i", "κ": "k", "ο": "o", "ρ": "p", "τ": "t", "υ": "y", "χ": "x",
+    "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s",
+})
 
 
 def _make_hash(*parts: object) -> str:
@@ -74,6 +85,105 @@ class AutoModService:
         self._promo_links: dict[tuple[int, int], deque[tuple[float, str]]] = defaultdict(deque)
         self._coordinated_spam: dict[int, deque[tuple[float, int, str]]] = defaultdict(deque)
         self._join_buckets: dict[int, deque[tuple[float, bool, float]]] = defaultdict(deque)
+        self._blacklist_cache: dict[
+            int, tuple[tuple[str, ...], list[tuple[str, re.Pattern[str], Optional[re.Pattern[str]]]]]
+        ] = {}
+
+    def invalidate_blacklist_cache(self, guild_id: int) -> None:
+        self._blacklist_cache.pop(guild_id, None)
+
+    @staticmethod
+    def normalize_text(text: str, apply_lookalikes: bool = False) -> str:
+        cleaned = unicodedata.normalize("NFKC", text or "")
+        cleaned = _ZERO_WIDTH_RE.sub("", cleaned).lower()
+        if apply_lookalikes:
+            cleaned = cleaned.translate(_HOMOGLYPH_MAP)
+        return re.sub(r"\s+", " ", cleaned).strip()
+
+    @classmethod
+    def _compile_blacklist_term(
+        cls, raw_term: str
+    ) -> Optional[tuple[str, re.Pattern[str], Optional[re.Pattern[str]]]]:
+        norm = cls.normalize_text(raw_term, apply_lookalikes=False)
+        if not norm:
+            return None
+
+        parts = norm.split(" ")
+        if len(parts) > 1:
+            # Multi-word phrase: allow spaces/punctuation between words, strict outer word boundaries
+            joined = r"[\s\-_.,!?;:*]+".join(re.escape(p) for p in parts)
+            primary = re.compile(rf"(?<![a-z0-9]){joined}(?![a-z0-9])", re.IGNORECASE)
+            return (norm, primary, None)
+
+        # Single word: strict alphanumeric boundaries
+        primary = re.compile(rf"(?<![a-z0-9]){re.escape(norm)}(?![a-z0-9])", re.IGNORECASE)
+
+        # Anti-bypass pattern for >=4-char single words: repeated chars + inserted punctuation/spaces
+        bypass: Optional[re.Pattern[str]] = None
+        alnum_norm = cls.normalize_text(norm, apply_lookalikes=True)
+        if len(alnum_norm) >= 4 and alnum_norm.isalnum():
+            char_exprs = [f"{re.escape(ch)}+" for ch in alnum_norm]
+            bypass_body = r"[\s._\-*|/\\~]*".join(char_exprs)
+            bypass = re.compile(rf"(?<![a-z0-9]){bypass_body}(?![a-z0-9])", re.IGNORECASE)
+
+        return (norm, primary, bypass)
+
+    def _get_compiled_blacklist(
+        self, guild_id: int, words: list[str]
+    ) -> list[tuple[str, re.Pattern[str], Optional[re.Pattern[str]]]]:
+        unique_sorted = tuple(sorted({self.normalize_text(str(w)) for w in words if str(w).strip()}, key=lambda s: (-len(s), s)))
+        cached = self._blacklist_cache.get(guild_id)
+        if cached is not None and cached[0] == unique_sorted:
+            return cached[1]
+
+        compiled: list[tuple[str, re.Pattern[str], Optional[re.Pattern[str]]]] = []
+        for term in unique_sorted:
+            item = self._compile_blacklist_term(term)
+            if item is not None:
+                compiled.append(item)
+        self._blacklist_cache[guild_id] = (unique_sorted, compiled)
+        return compiled
+
+    def detect_blacklist_violations(
+        self, guild_id: int, content: str, words: list[str]
+    ) -> list[str]:
+        """Return every detected blacklist term occurrence in content (longest-first, no false positives)."""
+        if not content or not words:
+            return []
+
+        compiled = self._get_compiled_blacklist(guild_id, words)
+        if not compiled:
+            return []
+
+        norm_plain = self.normalize_text(content, apply_lookalikes=False)
+        norm_lookalike = self.normalize_text(content, apply_lookalikes=True)
+
+        # Track consumed character spans so multi-word phrases aren't double-counted by sub-words
+        consumed_plain: list[tuple[int, int]] = []
+        detected: list[str] = []
+
+        def _overlaps(span: tuple[int, int], spans: list[tuple[int, int]]) -> bool:
+            s, e = span
+            return any(not (e <= cs or s >= ce) for cs, ce in spans)
+
+        for term, primary_re, _ in compiled:
+            for m in primary_re.finditer(norm_plain):
+                sp = m.span()
+                if not _overlaps(sp, consumed_plain):
+                    consumed_plain.append(sp)
+                    detected.append(term)
+
+        # Pass 2: Anti-bypass (lookalikes, repeated chars, inserted punctuation/spaces) on remaining spans
+        for term, _, bypass_re in compiled:
+            if bypass_re is None:
+                continue
+            for m in bypass_re.finditer(norm_lookalike):
+                sp = m.span()
+                if not _overlaps(sp, consumed_plain):
+                    consumed_plain.append(sp)
+                    detected.append(term)
+
+        return detected
 
     @staticmethod
     def _scaled(base: int, sensitivity: str, minimum: int = 2) -> int:
@@ -131,21 +241,25 @@ class AutoModService:
             if blocked_words:
                 words.extend(blocked_words)
             if words:
-                lower_content = content.lower()
-                for word in words:
-                    w = str(word).strip().lower()
-                    if not w:
-                        continue
-                    if re.search(rf"\b{re.escape(w)}\b", lower_content):
-                        return AutoModMatch(
-                            rule_name="bad_words",
-                            category="abuse",
-                            severity="medium",
-                            confidence=0.98,
-                            details="Message contained a prohibited word or phrase.",
-                            evidence=evidence,
-                            incident_hash=_make_hash(guild_id, user_id, "bad_word", w),
-                        )
+                detected = self.detect_blacklist_violations(guild_id, content, words)
+                if detected:
+                    counts = Counter(detected)
+                    summary_terms = ", ".join(
+                        f"{term} (x{cnt})" if cnt > 1 else term
+                        for term, cnt in counts.items()
+                    )
+                    total_hits = len(detected)
+                    return AutoModMatch(
+                        rule_name="bad_words",
+                        category="abuse",
+                        severity="medium" if total_hits == 1 else "high",
+                        confidence=0.98,
+                        details=f"Detected {total_hits} blacklist violation(s): {summary_terms}.",
+                        evidence=evidence,
+                        incident_hash=_make_hash(guild_id, user_id, "bad_word", content[:120], total_hits),
+                        violation_count=total_hits,
+                        detected_terms=tuple(detected),
+                    )
 
         # C. Anti-Link: Discord invite links
         if config.get("invite_links", 1) and _INVITE_RE.search(content):

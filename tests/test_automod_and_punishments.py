@@ -123,3 +123,155 @@ async def test_escalation_rule_selection_and_cog_loading(tmp_path: Path) -> None
         assert len(await db.get_due_raid_lockdowns("2025-01-01T00:00:00+00:00")) == 1
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_blacklist_multiword_paragraph_and_warning_counts(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    import discord
+
+    svc = AutoModService()
+    cfg = _default_automod_cfg()
+    cfg["bad_words_list"] = ["word1", "word2", "word3", "word4", "word5", "ass", "bad phrase", "bad"]
+
+    # 1. One blacklisted word
+    m1 = svc.check_message_rules(1, 100, "Hello word1!", 0, cfg, now=1.0)
+    assert m1 is not None and m1.violation_count == 1
+
+    # 2. Two different blacklisted words in one sentence
+    m2 = svc.check_message_rules(1, 101, "This has word1 and word2 in it.", 0, cfg, now=1.0)
+    assert m2 is not None and m2.violation_count == 2
+
+    # 3. Five different blacklisted words in a paragraph
+    para = (
+        "First sentence has word1. Second sentence mentions word2, word3! "
+        "Third sentence adds word4 and finishes with word5."
+    )
+    m3 = svc.check_message_rules(1, 102, para, 0, cfg, now=1.0)
+    assert m3 is not None and m3.violation_count == 5
+
+    # 4. Same blacklisted word repeated three times
+    m4 = svc.check_message_rules(1, 103, "word1 word1 word1", 0, cfg, now=1.0)
+    assert m4 is not None and m4.violation_count == 3
+
+    # 5. Uppercase and lowercase variations
+    m5 = svc.check_message_rules(1, 104, "WORD1 and Word2 and wOrD3", 0, cfg, now=1.0)
+    assert m5 is not None and m5.violation_count == 3
+
+    # 6. Words separated by punctuation
+    m6 = svc.check_message_rules(1, 105, "word1,word2;word3!word4?", 0, cfg, now=1.0)
+    assert m6 is not None and m6.violation_count == 4
+
+    # 7. Blacklisted words inside unrelated longer words (must NOT trigger)
+    m7 = svc.check_message_rules(1, 106, "The class went on the grass with a password.", 0, cfg, now=1.0)
+    assert m7 is None
+
+    # 8. Multi-word blacklist phrases (must not double-count 'bad' inside 'bad phrase')
+    m8 = svc.check_message_rules(1, 107, "That was a bad phrase and word1.", 0, cfg, now=1.0)
+    assert m8 is not None and m8.violation_count == 2
+
+    # 9. Normal harmless messages
+    m9 = svc.check_message_rules(1, 108, "Good morning everyone, hope you have a great day!", 0, cfg, now=1.0)
+    assert m9 is None
+
+    # 10. Consolidated warning count + rapid messages + duplicate event prevention
+    bot_cfg = BotConfig(
+        discord_token="dummy",
+        dev_guild_id=None,
+        database_path=tmp_path / "blacklist_warn.db",
+        log_level=20,
+        log_file=tmp_path / "blacklist_warn.log",
+        default_role_ids={},
+    )
+    bot = ModerationBot(bot_cfg)
+    await bot.db.connect()
+    try:
+        for ext in COGS:
+            await bot.load_extension(ext)
+        bot._connection.user = SimpleNamespace(id=999, name="ModBot")
+        await bot.db.update_automod_config(
+            1, bad_words_list=["word1", "word2", "word3"], confidence_threshold=0.5, auto_escalation=1
+        )
+        # Ensure escalation rule 1-5 stays 'warn' or test warning count directly
+        guild = MagicMock(spec=discord.Guild)
+        guild.id = 1
+        guild.owner_id = 1
+        guild.get_channel = MagicMock(return_value=None)
+
+        member = MagicMock(spec=discord.Member)
+        member.id = 555
+        member.display_name = "Offender"
+        member.name = "Offender"
+        member.bot = False
+        member.roles = []
+        member.guild = guild
+        member.guild_permissions = discord.Permissions.none()
+        member.send = AsyncMock()
+        member.timeout = AsyncMock()
+
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.id = 200
+        channel.name = "general"
+
+        automod_cog = bot.get_cog("AutoMod")
+        assert automod_cog is not None
+
+        msg = MagicMock(spec=discord.Message)
+        msg.id = 80001
+        msg.guild = guild
+        msg.channel = channel
+        msg.author = member
+        msg.content = "This is a sentence containing word1, word2 and word3."
+        msg.mentions = []
+        msg.role_mentions = []
+        msg.mention_everyone = False
+        msg.delete = AsyncMock()
+
+        await automod_cog.on_message(msg)
+        msg.delete.assert_awaited_once()
+
+        # Re-processing the exact same message ID must be ignored (no duplicate warnings)
+        await automod_cog.on_message(msg)
+
+        warns = await bot.db.get_warnings(1, 555, active_only=True)
+        # Score 2.0 * 3 = 6.0 -> triggers escalation (timeout), OR if rule is warn, 3 warnings.
+        # Verify consolidated case was created in moderation_cases:
+        cases = await bot.db.get_user_cases(1, 555)
+        assert len(cases) == 1
+        assert "3 blacklist violation(s)" in cases[0]["reason"]
+
+        # Also verify 3 warnings are applied when escalation action is 'warn'
+        member2 = MagicMock(spec=discord.Member)
+        member2.id = 556
+        member2.display_name = "Offender2"
+        member2.name = "Offender2"
+        member2.bot = False
+        member2.roles = []
+        member2.guild = guild
+        member2.guild_permissions = discord.Permissions.none()
+        member2.send = AsyncMock()
+        await bot.db.execute("DELETE FROM punishment_escalation_rules WHERE guild_id = 1")
+        await bot.db.execute(
+            "INSERT INTO punishment_escalation_rules (guild_id, violation_count, action, duration_seconds) VALUES (1, 1, 'warn', NULL)"
+        )
+        await bot.punishment_service.apply_automod_escalation(
+            guild=guild,
+            member=member2,
+            bot_user=bot.user,
+            rule_name="bad_words",
+            details="Detected 3 blacklist violation(s): word1, word2, word3.",
+            category="abuse",
+            severity="high",
+            confidence=0.98,
+            evidence="word1 word2 word3",
+            incident_hash="unique_hash_556",
+            channel=channel,
+            violation_count=3,
+            detected_terms=("word1", "word2", "word3"),
+            message_deleted=True,
+        )
+        warns2 = await bot.db.get_warnings(1, 556, active_only=True)
+        assert len(warns2) == 3
+    finally:
+        await bot.close()

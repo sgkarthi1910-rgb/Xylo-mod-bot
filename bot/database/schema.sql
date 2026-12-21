@@ -20,9 +20,26 @@ CREATE TABLE IF NOT EXISTS guild_configs (
     allow_auto_ban INTEGER NOT NULL DEFAULT 0,
     allow_auto_kick INTEGER NOT NULL DEFAULT 0,
     log_retention_days INTEGER NOT NULL DEFAULT 90,
+    log_categories_config TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS message_snapshots (
+    message_id INTEGER PRIMARY KEY,
+    guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    author_id INTEGER NOT NULL,
+    author_name TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    attachments TEXT NOT NULL DEFAULT '[]',
+    embeds_count INTEGER NOT NULL DEFAULT 0,
+    reply_to_id INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_snapshots_guild_channel ON message_snapshots (guild_id, channel_id, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS activity_logs (
     log_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -231,3 +248,97 @@ CREATE TABLE IF NOT EXISTS automod_violations (
 );
 
 CREATE INDEX IF NOT EXISTS idx_automod_violations_user ON automod_violations (guild_id, user_id, created_at);
+
+CREATE TABLE IF NOT EXISTS ticket_configs (
+    guild_id INTEGER PRIMARY KEY,
+    category_id INTEGER,
+    staff_role_id INTEGER,
+    transcript_channel_id INTEGER,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tickets (
+    ticket_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    topic TEXT NOT NULL DEFAULT 'Support',
+    status TEXT NOT NULL DEFAULT 'open',
+    closed_by INTEGER,
+    created_at TEXT NOT NULL,
+    closed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_tickets_guild_user ON tickets (guild_id, user_id, status);
+
+CREATE TABLE IF NOT EXISTS welcome_configs (
+    guild_id INTEGER PRIMARY KEY,
+    welcome_enabled INTEGER NOT NULL DEFAULT 0,
+    welcome_channel_id INTEGER,
+    welcome_message TEXT NOT NULL DEFAULT 'Welcome to **{server}**, {user}! You are member #{count}.',
+    leave_enabled INTEGER NOT NULL DEFAULT 0,
+    leave_channel_id INTEGER,
+    leave_message TEXT NOT NULL DEFAULT '**{user}** has left **{server}**.',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reaction_roles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    emoji TEXT NOT NULL,
+    role_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(guild_id, message_id, emoji)
+);
+
+CREATE TABLE IF NOT EXISTS giveaways (
+    giveaway_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER,
+    host_id INTEGER NOT NULL,
+    prize TEXT NOT NULL,
+    winner_count INTEGER NOT NULL DEFAULT 1,
+    ends_at TEXT NOT NULL,
+    ended INTEGER NOT NULL DEFAULT 0,
+    winners TEXT NOT NULL DEFAULT '[]',
+    entrants TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_giveaways_due ON giveaways (ended, ends_at);
+
+CREATE TABLE IF NOT EXISTS polls (
+    poll_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER,
+    author_id INTEGER NOT NULL,
+    question TEXT NOT NULL,
+    options TEXT NOT NULL DEFAULT '[]',
+    votes TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS leveling_configs (
+    guild_id INTEGER PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    announce_channel_id INTEGER,
+    xp_per_message INTEGER NOT NULL DEFAULT 15,
+    cooldown_seconds INTEGER NOT NULL DEFAULT 60,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_levels (
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    xp INTEGER NOT NULL DEFAULT 0,
+    level INTEGER NOT NULL DEFAULT 0,
+    total_messages INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_levels_lb ON user_levels (guild_id, xp DESC);

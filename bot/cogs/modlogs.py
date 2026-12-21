@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Optional
@@ -12,10 +13,11 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from services.audit_service import AuditService
 from utils.checks import require_staff_level
 from utils.converters import parse_user_ids
 from utils.embeds import PaginationView, case_embed, error_embed, info_embed, success_embed
-from utils.permissions import StaffLevel
+from utils.permissions import StaffLevel, get_staff_level
 
 CATEGORY_CHOICES = Literal[
     "all",
@@ -25,6 +27,7 @@ CATEGORY_CHOICES = Literal[
     "channels",
     "server",
     "voice",
+    "invites",
     "moderation",
     "security",
     "automod",
@@ -38,10 +41,24 @@ CATEGORY_LABELS: dict[str, str] = {
     "channels": "Channels",
     "server": "Server Settings",
     "voice": "Voice",
+    "invites": "Invites",
     "moderation": "Moderation",
     "security": "Security",
     "automod": "AutoMod",
 }
+
+TOGGLEABLE_CATEGORIES = Literal[
+    "messages",
+    "members",
+    "roles",
+    "channels",
+    "server",
+    "voice",
+    "invites",
+    "moderation",
+    "security",
+    "automod",
+]
 
 
 def _format_log_entry(row: dict[str, Any]) -> str:
@@ -206,17 +223,65 @@ class ModLogsCog(commands.Cog, name="Activity & Audit ModLogs"):
         )
         await self._send_paginated(interaction, f"Activity Logs — {user}", rows)
 
-    @modlogs_group.command(name="channel", description="Filter activity logs by a channel.")
-    @app_commands.describe(channel="Channel to inspect", category="Optional category filter")
+    @modlogs_group.command(
+        name="channel",
+        description="Set the centralized server logging channel, or filter logs by channel.",
+    )
+    @app_commands.describe(
+        channel="Target logging channel (or channel to filter)",
+        action="Set as centralized log destination (default) or filter existing logs",
+        category="Optional category filter (when action is 'filter')",
+    )
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
     async def channel(
         self,
         interaction: discord.Interaction,
-        channel: discord.abc.GuildChannel,
+        channel: discord.TextChannel,
+        action: Literal["set", "filter"] = "set",
         category: CATEGORY_CHOICES = "all",
     ) -> None:
         assert interaction.guild is not None
+        assert isinstance(interaction.user, discord.Member)
+
+        if action == "set":
+            guild_cfg = await self.bot.db.ensure_guild_config(interaction.guild.id)
+            level = get_staff_level(interaction.user, guild_cfg)
+            if level < StaffLevel.LEADER and not interaction.user.guild_permissions.administrator:
+                await interaction.response.send_message(
+                    embed=error_embed(
+                        "Access Denied",
+                        "Only server Administrators or Leaders can configure the centralized logging channel.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+
+            await interaction.response.defer(ephemeral=True)
+            me = interaction.guild.me
+            perms = channel.permissions_for(me) if me else None
+            if perms and (not perms.send_messages or not perms.embed_links):
+                await interaction.followup.send(
+                    embed=error_embed(
+                        "Missing Channel Permissions",
+                        f"I need **Send Messages** and **Embed Links** permissions in {channel.mention}.",
+                    ),
+                    ephemeral=True,
+                )
+                return
+
+            await self.bot.db.update_guild_config(
+                interaction.guild.id, mod_log_channel_id=channel.id
+            )
+            await interaction.followup.send(
+                embed=success_embed(
+                    "Centralized Logging Channel Set",
+                    f"All server-wide activity, moderation, member, role, channel, and voice logs will now be sent to {channel.mention}.",
+                ),
+                ephemeral=True,
+            )
+            return
+
         await interaction.response.defer()
         rows = await self.bot.db.query_activity_logs(
             interaction.guild.id, category=category, channel_id=channel.id, limit=150
@@ -407,6 +472,115 @@ class ModLogsCog(commands.Cog, name="Activity & Audit ModLogs"):
         await self.bot.db.update_guild_config(interaction.guild.id, log_retention_days=int(days))
         msg = "Activity logs will be kept **forever**." if days == 0 else f"Activity logs will be retained for **{days} days**."
         await interaction.followup.send(embed=success_embed("Retention Policy Updated", msg), ephemeral=True)
+
+    @modlogs_group.command(name="toggle", description="Enable or disable an individual server logging category.")
+    @app_commands.describe(category="Event category to toggle", enabled="True to enable, False to disable")
+    @require_staff_level(StaffLevel.LEADER)
+    async def toggle(
+        self,
+        interaction: discord.Interaction,
+        category: TOGGLEABLE_CATEGORIES,
+        enabled: bool,
+    ) -> None:
+        assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
+        cfg = await self.bot.db.ensure_guild_config(interaction.guild.id)
+        cat_cfg = AuditService.parse_category_config(cfg.get("log_categories_config"))
+        cat_cfg[category] = enabled
+        await self.bot.db.update_guild_config(
+            interaction.guild.id, log_categories_config=json.dumps(cat_cfg)
+        )
+        state = "Enabled" if enabled else "Disabled"
+        await interaction.followup.send(
+            embed=success_embed(
+                "Logging Category Updated",
+                f"Category **{CATEGORY_LABELS.get(category, category)}** (`{category}`) is now **{state}**.",
+            ),
+            ephemeral=True,
+        )
+
+    @modlogs_group.command(name="status", description="Display current logging configuration, categories, and storage stats.")
+    @require_staff_level(StaffLevel.MODERATOR)
+    async def status(self, interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
+        cfg = await self.bot.db.ensure_guild_config(interaction.guild.id)
+        cat_cfg = AuditService.parse_category_config(cfg.get("log_categories_config"))
+        stats = await self.bot.db.get_activity_log_stats(interaction.guild.id)
+
+        dest_id = cfg.get("mod_log_channel_id")
+        dest_str = f"<#{dest_id}> (`{dest_id}`)" if dest_id else "Not configured (use `/modlogs channel`)"
+        ret_days = int(cfg.get("log_retention_days", 90))
+        ret_str = "Forever" if ret_days == 0 else f"{ret_days} days"
+
+        cat_lines = [
+            f"{'✅' if on else '❌'} **{CATEGORY_LABELS.get(k, k)}** (`{k}`)"
+            for k, on in cat_cfg.items()
+        ]
+        embed = info_embed(f"Server Logging Status — {interaction.guild.name}")
+        embed.add_field(name="Central Log Channel", value=dest_str, inline=False)
+        embed.add_field(name="Retention Policy", value=ret_str, inline=True)
+        embed.add_field(
+            name="Storage & Queue",
+            value=(
+                f"Total Logs: **{stats['total_logs']}**\n"
+                f"Delivered: **{stats['delivered_logs']}**\n"
+                f"Message Snapshots: **{stats['cached_snapshots']}**\n"
+                f"Pending Queue: **{self.bot.audit_service._delivery_queue.qsize()}**"
+            ),
+            inline=True,
+        )
+        embed.add_field(name="Event Categories", value="\n".join(cat_lines), inline=False)
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @modlogs_group.command(name="test", description="Send a test log embed to the configured logging channel.")
+    @require_staff_level(StaffLevel.LEADER)
+    async def test_channel(self, interaction: discord.Interaction) -> None:
+        assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
+        cfg = await self.bot.db.ensure_guild_config(interaction.guild.id)
+        dest_id = cfg.get("mod_log_channel_id")
+        if not dest_id:
+            await interaction.followup.send(
+                embed=error_embed(
+                    "No Logging Channel Configured",
+                    "Set a channel first with `/modlogs channel channel:#server-logs`.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        channel = interaction.guild.get_channel(int(dest_id))
+        if not isinstance(channel, (discord.TextChannel, discord.Thread)):
+            await interaction.followup.send(
+                embed=error_embed(
+                    "Channel Unavailable",
+                    f"Configured channel `{dest_id}` could not be found or is not a text channel.",
+                ),
+                ephemeral=True,
+            )
+            return
+
+        test_embed = AuditService.build_activity_embed(
+            guild=interaction.guild,
+            category="server",
+            event_type="logging_test",
+            title="Server Logging Test",
+            actor_id=interaction.user.id,
+            channel_id=channel.id,
+            after_state="Centralized server activity logging is active and delivering embeds.",
+        )
+        try:
+            await channel.send(embed=test_embed)
+            await interaction.followup.send(
+                embed=success_embed("Test Log Delivered", f"Successfully sent test embed to {channel.mention}."),
+                ephemeral=True,
+            )
+        except discord.HTTPException as exc:
+            await interaction.followup.send(
+                embed=error_embed("Delivery Failed", f"Failed to send test embed to {channel.mention}: `{exc}`"),
+                ephemeral=True,
+            )
 
 
 async def setup(bot: commands.Bot) -> None:

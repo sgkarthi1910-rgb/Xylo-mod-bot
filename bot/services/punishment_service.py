@@ -75,11 +75,15 @@ class PunishmentService:
         evidence: Optional[str] = None,
         incident_hash: Optional[str] = None,
         channel: Optional[discord.abc.GuildChannel | discord.Thread] = None,
+        violation_count: int = 1,
+        detected_terms: tuple[str, ...] = (),
+        message_deleted: bool = False,
     ) -> Optional[dict[str, Any]]:
-        """Score violation, check confidence & duplicates, and apply escalation."""
+        """Score violation(s), check confidence & duplicates, and apply consolidated escalation."""
         if incident_hash and self.is_duplicate_incident(guild.id, member.id, incident_hash):
             return None
 
+        violation_count = max(1, int(violation_count))
         automod_cfg = await self.db.ensure_automod_config(guild.id)
         min_confidence = float(automod_cfg.get("confidence_threshold", 0.65))
 
@@ -106,7 +110,8 @@ class PunishmentService:
             self._in_flight.add(key)
 
         try:
-            score_delta = SEVERITY_WEIGHTS.get(severity, 1.0)
+            base_weight = SEVERITY_WEIGHTS.get(severity, 1.0)
+            score_delta = base_weight * violation_count
             decay_hours = int(automod_cfg.get("violation_decay_hours", 24))
             new_score, _ = await self.db.update_member_score(
                 guild.id, member.id, score_delta, decay_hours=decay_hours
@@ -141,11 +146,20 @@ class PunishmentService:
                 duration = 7200
 
             active_warns = await self.db.get_warnings(guild.id, member.id, active_only=True)
-            warn_count = len(active_warns) + (1 if action == "warn" else 0)
-            extra = {
+            applied_warns = violation_count if action == "warn" else 0
+            warn_count = len(active_warns) + applied_warns
+            extra: dict[str, str] = {
                 "Violation Score": f"{new_score:.1f}",
+                "Total Violations": str(violation_count),
                 "Warning Count": str(warn_count),
             }
+            if detected_terms:
+                extra["Detected Terms"] = "\n".join(f"- {t}" for t in detected_terms[:15])
+            if applied_warns:
+                extra["Warnings Applied"] = str(applied_warns)
+            if message_deleted:
+                extra["Message Action"] = "Deleted"
+
             reason = f"[AutoMod: {rule_name}] {details} (Score: {new_score:.1f})"
 
             if action == "warn":
@@ -162,14 +176,18 @@ class PunishmentService:
                     evidence=evidence,
                     extra_fields=extra,
                 )
-                await self.db.add_warning(
-                    guild_id=guild.id,
-                    user_id=member.id,
-                    moderator_id=bot_user.id,
-                    moderator_name=str(bot_user),
-                    reason=reason,
-                    case_id=int(case["guild_case_number"]),
-                )
+                for idx in range(violation_count):
+                    term_note = (
+                        f" ({detected_terms[idx]})" if idx < len(detected_terms) else ""
+                    )
+                    await self.db.add_warning(
+                        guild_id=guild.id,
+                        user_id=member.id,
+                        moderator_id=bot_user.id,
+                        moderator_name=str(bot_user),
+                        reason=f"{reason}{term_note}",
+                        case_id=int(case["guild_case_number"]),
+                    )
                 await self.logging_service.notify_member(
                     guild,
                     member,

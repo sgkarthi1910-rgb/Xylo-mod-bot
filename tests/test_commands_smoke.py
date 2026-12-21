@@ -181,3 +181,86 @@ async def test_slash_commands_execute_cleanly(tmp_path: Path) -> None:
         ix.followup.send.assert_awaited()
     finally:
         await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_command_registration_dedup_and_sync(tmp_path: Path) -> None:
+    cfg = BotConfig(
+        discord_token="dummy",
+        dev_guild_id=None,
+        database_path=tmp_path / "sync_test.db",
+        log_level=20,
+        log_file=tmp_path / "sync_test.log",
+        default_role_ids={},
+    )
+    bot = ModerationBot(cfg)
+    await bot.db.connect()
+    try:
+        loaded, failed = await bot._load_extensions()
+        assert len(loaded) == len(COGS)
+        assert failed == {}
+
+        # Calling _load_extensions again must not duplicate cogs or commands
+        loaded_again, failed_again = await bot._load_extensions()
+        assert len(loaded_again) == len(COGS)
+        assert failed_again == {}
+
+        summary = bot._audit_and_deduplicate_commands()
+        assert summary["top_level"] == 61
+        assert summary["duplicates"] == 0
+
+        # Global sync: when remote matches local, tree.sync() should be skipped
+        local_cmds = bot.tree.get_commands(guild=None)
+        remote_matching = []
+        for cmd in local_cmds:
+            d = cmd.to_dict(bot.tree)
+            remote_mock = MagicMock(spec=discord.app_commands.AppCommand)
+            remote_mock.to_dict.return_value = d
+            remote_matching.append(remote_mock)
+
+        bot.tree.fetch_commands = AsyncMock(return_value=remote_matching)
+        bot.tree.sync = AsyncMock(return_value=remote_matching)
+        await bot._sync_commands()
+        bot.tree.sync.assert_not_awaited()
+
+        # Global sync: when remote differs, tree.sync() should be called once
+        bot.tree.fetch_commands = AsyncMock(return_value=[])
+        await bot._sync_commands()
+        bot.tree.sync.assert_awaited_once_with()
+    finally:
+        await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_dev_guild_sync_clears_conflicting_global_commands(tmp_path: Path) -> None:
+    cfg = BotConfig(
+        discord_token="dummy",
+        dev_guild_id=987654321,
+        database_path=tmp_path / "guild_sync.db",
+        log_level=20,
+        log_file=tmp_path / "guild_sync.log",
+        default_role_ids={},
+    )
+    bot = ModerationBot(cfg)
+    await bot.db.connect()
+    try:
+        await bot._load_extensions()
+        bot._audit_and_deduplicate_commands()
+
+        stale_global = MagicMock(spec=discord.app_commands.AppCommand)
+        stale_global.to_dict.return_value = {"name": "ban", "type": 1, "description": "old", "options": []}
+
+        async def fake_fetch(guild=None):
+            return [stale_global] if guild is None else []
+
+        bot.tree.fetch_commands = AsyncMock(side_effect=fake_fetch)
+        bot.tree.sync = AsyncMock(return_value=[])
+
+        await bot._sync_commands()
+        # First sync() clears global commands, second sync(guild=...) syncs guild commands
+        assert bot.tree.sync.await_count == 2
+        assert bot.tree.get_commands(guild=None) == []
+        assert len(bot.tree.get_commands(guild=discord.Object(id=987654321))) == 61
+    finally:
+        await bot.close()
+
