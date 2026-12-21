@@ -263,8 +263,9 @@ class AutoModCog(commands.Cog, name="AutoMod"):
     @require_staff_level(StaffLevel.LEADER)
     async def enable(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         await self.bot.db.update_automod_config(interaction.guild.id, enabled=1)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("AutoMod Enabled", "Automatic moderation is now **ENABLED**.")
         )
 
@@ -272,8 +273,9 @@ class AutoModCog(commands.Cog, name="AutoMod"):
     @require_staff_level(StaffLevel.LEADER)
     async def disable(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         await self.bot.db.update_automod_config(interaction.guild.id, enabled=0)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=warning_embed("AutoMod Disabled", "Automatic moderation is now **DISABLED**.")
         )
 
@@ -284,11 +286,12 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         self, interaction: discord.Interaction, level: Literal["low", "medium", "high"]
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         conf_map = {"low": 0.80, "medium": 0.65, "high": 0.50}
         await self.bot.db.update_automod_config(
             interaction.guild.id, sensitivity=level, confidence_threshold=conf_map[level]
         )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed(
                 "Sensitivity Updated",
                 f"AutoMod sensitivity set to **{level.upper()}** (confidence threshold: `{conf_map[level]*100:.0f}%`).",
@@ -305,11 +308,12 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         action: Literal["add", "remove"],
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         wl = action == "add"
         await self.bot.db.set_member_whitelist(
             interaction.guild.id, member.id, wl, interaction.user.id
         )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed(
                 "Whitelist Updated",
                 f"**{member}** has been **{'added to' if wl else 'removed from'}** the AutoMod whitelist.",
@@ -338,6 +342,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
             await interaction.response.send_message(embed=error_embed("Invalid Value", "Provide a non-empty value."), ephemeral=True)
             return
 
+        await interaction.response.defer()
         if action == "add":
             await self.bot.db.add_blocked_item(
                 interaction.guild.id, item_type, cleaned, interaction.user.id, severity
@@ -350,13 +355,14 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         self._blocked_cache.pop(interaction.guild.id, None)
         self.bot.automod_service.invalidate_blacklist_cache(interaction.guild.id)
 
-        await interaction.response.send_message(embed=success_embed("Blacklist Updated", msg))
+        await interaction.followup.send(embed=success_embed("Blacklist Updated", msg))
 
     @automod_group.command(name="test", description="Test a sample message against current AutoMod rules.")
     @app_commands.describe(sample_text="Sample message text to evaluate")
     @require_staff_level(StaffLevel.MODERATOR)
     async def test(self, interaction: discord.Interaction, sample_text: str) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer(ephemeral=True)
         cfg = await self.bot.db.ensure_automod_config(interaction.guild.id)
         blocked_rows = await self.bot.db.get_blocked_items(interaction.guild.id)
         blocked_words = [r["value"] for r in blocked_rows if r["item_type"] == "word"]
@@ -374,7 +380,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
             blocked_domains=blocked_domains,
         )
         if match is None:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=success_embed("AutoMod Test: Clean", "No AutoMod rules were triggered by that text."),
                 ephemeral=True,
             )
@@ -393,7 +399,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
             f"**Confidence:** {match.confidence * 100:.0f}%\n"
             f"**Details:** {match.details}{extra_terms}",
         )
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     @automod_group.command(name="settings", description="View all AutoMod thresholds, sensitivity, and decay settings.")
     @require_staff_level(StaffLevel.MODERATOR)
@@ -407,6 +413,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
 
     async def _send_status_embed(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         cfg = await self.bot.db.ensure_automod_config(interaction.guild.id)
         blocked_rows = await self.bot.db.get_blocked_items(interaction.guild.id)
 
@@ -449,7 +456,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
             ),
             inline=False,
         )
-        await interaction.response.send_message(embed=embed)
+        await interaction.followup.send(embed=embed)
 
     @automod_group.command(name="toggle", description="Enable or disable an AutoMod feature independently.")
     @app_commands.describe(feature="AutoMod feature name", enabled="True to enable, False to disable")
@@ -479,10 +486,11 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         enabled: bool,
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         await self.bot.db.update_automod_config(
             interaction.guild.id, **{feature: 1 if enabled else 0}
         )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed(
                 "AutoMod Updated",
                 f"`{feature}` is now **{'ENABLED' if enabled else 'DISABLED'}**.",
@@ -496,6 +504,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         self, interaction: discord.Interaction, domain: str, allow: bool = True
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         cleaned = domain.strip().lower().lstrip(".")
         cfg = await self.bot.db.ensure_automod_config(interaction.guild.id)
         domains: list[str] = list(cfg["allowed_domains"])
@@ -504,7 +513,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         elif not allow:
             domains = [d for d in domains if d != cleaned]
         await self.bot.db.update_automod_config(interaction.guild.id, allowed_domains=domains)
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed(
                 "Domain List Updated",
                 f"`{cleaned}` {'added to' if allow else 'removed from'} allowed domains.",
@@ -518,6 +527,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         self, interaction: discord.Interaction, channel: discord.TextChannel
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         cfg = await self.bot.db.ensure_automod_config(interaction.guild.id)
         channels: list[int] = [int(c) for c in cfg["ignored_channels"]]
         if channel.id in channels:
@@ -527,13 +537,14 @@ class AutoModCog(commands.Cog, name="AutoMod"):
             channels.append(channel.id)
             msg = f"{channel.mention} is now ignored by AutoMod."
         await self.bot.db.update_automod_config(interaction.guild.id, ignored_channels=channels)
-        await interaction.response.send_message(embed=success_embed("Ignored Channels Updated", msg))
+        await interaction.followup.send(embed=success_embed("Ignored Channels Updated", msg))
 
     @automod_group.command(name="ignore_role", description="Toggle AutoMod exemption for a role.")
     @app_commands.describe(role="Role to exempt or un-exempt")
     @require_staff_level(StaffLevel.HEAD_MODERATOR)
     async def ignore_role(self, interaction: discord.Interaction, role: discord.Role) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         cfg = await self.bot.db.ensure_automod_config(interaction.guild.id)
         roles: list[int] = [int(r) for r in cfg["ignored_roles"]]
         if role.id in roles:
@@ -543,7 +554,7 @@ class AutoModCog(commands.Cog, name="AutoMod"):
             roles.append(role.id)
             msg = f"{role.mention} is now ignored by AutoMod."
         await self.bot.db.update_automod_config(interaction.guild.id, ignored_roles=roles)
-        await interaction.response.send_message(embed=success_embed("Ignored Roles Updated", msg))
+        await interaction.followup.send(embed=success_embed("Ignored Roles Updated", msg))
 
     @automod_group.command(name="threshold", description="Update numeric thresholds for AutoMod rules.")
     @app_commands.describe(setting="Threshold setting name", value="New integer value")
@@ -570,8 +581,9 @@ class AutoModCog(commands.Cog, name="AutoMod"):
         value: app_commands.Range[int, 1, 86400],
     ) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         await self.bot.db.update_automod_config(interaction.guild.id, **{setting: int(value)})
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed("Threshold Updated", f"`{setting}` set to **{value}**.")
         )
 
@@ -644,13 +656,14 @@ class AutoModCog(commands.Cog, name="AutoMod"):
     @require_staff_level(StaffLevel.TRIAL_MODERATOR)
     async def raidstatus(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
+        await interaction.response.defer()
         active = await self.bot.db.get_active_raid(interaction.guild.id)
         if active is None:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=info_embed("Raid Status: Normal", "No active raid lockdown in this server.")
             )
             return
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=warning_embed(
                 "Raid Status: LOCKDOWN ACTIVE",
                 f"**Triggered:** `{active['triggered_at']}`\n"

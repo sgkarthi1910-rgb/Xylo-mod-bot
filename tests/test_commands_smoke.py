@@ -157,16 +157,16 @@ async def test_slash_commands_execute_cleanly(tmp_path: Path) -> None:
 
         ix = _make_mock_interaction(guild, owner_member, channel)
         await appeals_cog.review.callback(appeals_cog, ix, 1, "Approved")
-        ix.response.send_message.assert_awaited()
+        ix.followup.send.assert_awaited()
 
         # 4. AutoMod, Logs & Config
         ix = _make_mock_interaction(guild, owner_member, channel)
         await automod_cog.test.callback(automod_cog, ix, "Join discord.gg/test123")
-        ix.response.send_message.assert_awaited()
+        ix.followup.send.assert_awaited()
 
         ix = _make_mock_interaction(guild, owner_member, channel)
         await automod_cog.raidstatus.callback(automod_cog, ix)
-        ix.response.send_message.assert_awaited()
+        ix.followup.send.assert_awaited()
 
         ix = _make_mock_interaction(guild, owner_member, channel)
         await logs_cog.dashboard.callback(logs_cog, ix)

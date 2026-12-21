@@ -73,15 +73,16 @@ class AppealsCog(commands.Cog, name="Appeals & Review"):
         note: Optional[str] = None,
     ) -> None:
         assert interaction.guild is not None and isinstance(interaction.user, discord.Member)
+        await interaction.response.defer()
         existing = await self.bot.db.get_appeal(interaction.guild.id, appeal_id)
         if existing is None:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=error_embed("Not Found", f"Appeal `#{appeal_id}` does not exist."),
                 ephemeral=True,
             )
             return
         if existing["status"] != "pending":
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=warning_embed("Already Handled", f"Appeal `#{appeal_id}` is already `{existing['status']}`."),
                 ephemeral=True,
             )
@@ -111,7 +112,7 @@ class AppealsCog(commands.Cog, name="Appeals & Review"):
                 interaction.guild, target, "appeal_approved", clean_note, str(interaction.user)
             )
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed(
                 f"Appeal #{appeal_id} Approved",
                 f"Appeal by <@{target_id}> approved.\n**Note:** {updated['review_note'] if updated else clean_note}",
@@ -129,15 +130,16 @@ class AppealsCog(commands.Cog, name="Appeals & Review"):
         note: Optional[str] = None,
     ) -> None:
         assert interaction.guild is not None and isinstance(interaction.user, discord.Member)
+        await interaction.response.defer()
         existing = await self.bot.db.get_appeal(interaction.guild.id, appeal_id)
         if existing is None:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=error_embed("Not Found", f"Appeal `#{appeal_id}` does not exist."),
                 ephemeral=True,
             )
             return
         if existing["status"] != "pending":
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=warning_embed("Already Handled", f"Appeal `#{appeal_id}` is already `{existing['status']}`."),
                 ephemeral=True,
             )
@@ -157,7 +159,7 @@ class AppealsCog(commands.Cog, name="Appeals & Review"):
             reason=f"Appeal #{appeal_id}: {clean_note}",
             status="resolved",
         )
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=warning_embed(
                 f"Appeal #{appeal_id} Dismissed",
                 f"Appeal by <@{target_id}> dismissed.\n**Note:** {clean_note}",
