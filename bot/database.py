@@ -78,6 +78,12 @@ class Database:
                 ("evidence", "TEXT"),
                 ("incident_hash", "TEXT"),
             ],
+            "message_snapshots": [
+                ("original_content", "TEXT"),
+                ("edit_log_channel_id", "INTEGER"),
+                ("edit_log_message_id", "INTEGER"),
+                ("edit_count", "INTEGER NOT NULL DEFAULT 0"),
+            ],
         }
         for table, cols in migrations.items():
             cursor = await self.conn.execute(f"PRAGMA table_info({table})")
@@ -1004,16 +1010,18 @@ class Database:
         embeds_count: int = 0,
         reply_to_id: Optional[int] = None,
         created_at: Optional[str] = None,
+        original_content: Optional[str] = None,
     ) -> None:
         now = utc_now_iso()
         await self.execute(
             """
             INSERT INTO message_snapshots (
                 message_id, guild_id, channel_id, author_id, author_name,
-                content, attachments, embeds_count, reply_to_id, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                content, original_content, attachments, embeds_count, reply_to_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(message_id) DO UPDATE SET
                 content = excluded.content,
+                original_content = COALESCE(message_snapshots.original_content, excluded.original_content),
                 attachments = excluded.attachments,
                 embeds_count = excluded.embeds_count,
                 updated_at = excluded.updated_at
@@ -1025,12 +1033,29 @@ class Database:
                 author_id,
                 author_name,
                 content,
+                original_content if original_content is not None else content,
                 json.dumps(attachments),
                 embeds_count,
                 reply_to_id,
                 created_at or now,
                 now,
             ),
+        )
+
+    async def set_snapshot_edit_log(
+        self,
+        message_id: int,
+        edit_log_channel_id: int,
+        edit_log_message_id: int,
+        edit_count: int,
+    ) -> None:
+        await self.execute(
+            """
+            UPDATE message_snapshots
+            SET edit_log_channel_id = ?, edit_log_message_id = ?, edit_count = ?, updated_at = ?
+            WHERE message_id = ?
+            """,
+            (edit_log_channel_id, edit_log_message_id, edit_count, utc_now_iso(), message_id),
         )
 
     async def get_message_snapshot(self, message_id: int) -> Optional[dict[str, Any]]:

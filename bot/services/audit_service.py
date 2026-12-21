@@ -385,8 +385,37 @@ class AuditService:
                 continue
 
             try:
-                for emb in embeds:
-                    await channel.send(embed=emb)
+                if row.get("event_type") == "message_edit" and row.get("message_id"):
+                    msg_id = int(row["message_id"])
+                    snap = await self.db.get_message_snapshot(msg_id)
+                    existing_log_id = (
+                        int(snap["edit_log_message_id"])
+                        if snap and snap.get("edit_log_message_id") and int(snap.get("edit_log_channel_id") or 0) == int(channel_id)
+                        else None
+                    )
+                    edited_existing = False
+                    if existing_log_id is not None:
+                        try:
+                            existing_msg = await channel.fetch_message(existing_log_id)
+                            await existing_msg.edit(embed=embeds[0])
+                            edited_existing = True
+                        except discord.NotFound:
+                            edited_existing = False
+
+                    if not edited_existing:
+                        sent_msg = None
+                        for emb in embeds:
+                            sent_msg = await channel.send(embed=emb)
+                        if sent_msg is not None and snap is not None:
+                            await self.db.set_snapshot_edit_log(
+                                msg_id,
+                                int(channel_id),
+                                sent_msg.id,
+                                max(1, int(snap.get("edit_count") or 1)),
+                            )
+                else:
+                    for emb in embeds:
+                        await channel.send(embed=emb)
                 await self.db.mark_activity_delivered(int(row["log_id"]))
                 delivered_count += 1
             except discord.Forbidden:

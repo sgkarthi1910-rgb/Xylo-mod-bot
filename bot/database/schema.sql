@@ -32,9 +32,13 @@ CREATE TABLE IF NOT EXISTS message_snapshots (
     author_id INTEGER NOT NULL,
     author_name TEXT NOT NULL,
     content TEXT NOT NULL DEFAULT '',
+    original_content TEXT,
     attachments TEXT NOT NULL DEFAULT '[]',
     embeds_count INTEGER NOT NULL DEFAULT 0,
     reply_to_id INTEGER,
+    edit_log_channel_id INTEGER,
+    edit_log_message_id INTEGER,
+    edit_count INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );

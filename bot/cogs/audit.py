@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import re
@@ -108,22 +109,65 @@ class AuditCog(commands.Cog, name="Audit Logging"):
         except Exception as exc:
             logger.debug("Failed to persist message snapshot %s: %s", message.id, exc)
 
-    @commands.Cog.listener()
-    async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
-        if before.guild is None or before.author.bot:
-            return
+    @staticmethod
+    def _describe_text_diff(before_text: str, after_text: str) -> list[str]:
+        if before_text == after_text:
+            return []
+        b_words = before_text.split()
+        a_words = after_text.split()
+        sm = difflib.SequenceMatcher(None, b_words, a_words)
+        added: list[str] = []
+        removed: list[str] = []
+        replaced: list[str] = []
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "insert":
+                added.append(" ".join(a_words[j1:j2]))
+            elif tag == "delete":
+                removed.append(" ".join(b_words[i1:i2]))
+            elif tag == "replace":
+                replaced.append(f"`{' '.join(b_words[i1:i2])}` → `{' '.join(a_words[j1:j2])}`")
+        parts: list[str] = []
+        if added:
+            parts.append(f"Text added: {', '.join(added)[:200]}")
+        if removed:
+            parts.append(f"Text removed: {', '.join(removed)[:200]}")
+        if replaced:
+            parts.append(f"Text replaced: {', '.join(replaced)[:250]}")
+        return parts or ["Text content modified"]
 
-        before_atts = [(a.filename, a.url) for a in getattr(before, "attachments", [])]
-        after_atts = [(a.filename, a.url) for a in getattr(after, "attachments", [])]
-        before_links = set(URL_PATTERN.findall(before.content or ""))
-        after_links = set(URL_PATTERN.findall(after.content or ""))
-        before_flags = getattr(getattr(before, "flags", None), "value", 0)
-        after_flags = getattr(getattr(after, "flags", None), "value", 0)
-        before_embeds = len(getattr(before, "embeds", []))
-        after_embeds = len(getattr(after, "embeds", []))
+    async def _process_message_edit(
+        self,
+        guild: discord.Guild,
+        channel_id: int,
+        channel_name: str,
+        message_id: int,
+        author_id: Optional[int],
+        author_label: str,
+        before_content: Optional[str],
+        after_content: str,
+        before_atts: list[tuple[str, str]],
+        after_atts: list[tuple[str, str]],
+        before_embeds: int,
+        after_embeds: int,
+        before_flags: int,
+        after_flags: int,
+        before_pinned: Optional[bool],
+        after_pinned: Optional[bool],
+        edit_ts: str,
+        reply_to_id: Optional[int] = None,
+        created_ts: Optional[str] = None,
+    ) -> None:
+        snap = await self.bot.db.get_message_snapshot(message_id)
+        if before_content is None and snap is not None:
+            before_content = snap.get("content") or ""
+        original_content = (
+            (snap.get("original_content") if snap and snap.get("original_content") is not None else before_content)
+            or ""
+        )
+        prev_content = before_content if before_content is not None else original_content
 
-        content_changed = before.content != after.content
-        pin_changed = before.pinned != after.pinned
+        content_changed = prev_content != after_content
+        pin_changed = before_pinned is not None and after_pinned is not None and before_pinned != after_pinned
         att_changed = before_atts != after_atts
         embed_changed = before_embeds != after_embeds
         flags_changed = before_flags != after_flags
@@ -131,45 +175,50 @@ class AuditCog(commands.Cog, name="Audit Logging"):
         if not (content_changed or pin_changed or att_changed or embed_changed or flags_changed):
             return
 
+        new_edit_count = (int(snap.get("edit_count") or 0) + 1) if snap else 1
         try:
             await self.bot.db.upsert_message_snapshot(
-                message_id=after.id,
-                guild_id=after.guild.id,
-                channel_id=after.channel.id,
-                author_id=after.author.id,
-                author_name=str(after.author),
-                content=after.content or "",
+                message_id=message_id,
+                guild_id=guild.id,
+                channel_id=channel_id,
+                author_id=author_id or 0,
+                author_name=author_label,
+                content=after_content,
                 attachments=[{"filename": fn, "url": u} for fn, u in after_atts],
                 embeds_count=after_embeds,
-                reply_to_id=(
-                    after.reference.message_id
-                    if getattr(after, "reference", None) and after.reference.message_id
-                    else None
-                ),
-                created_at=after.created_at.isoformat() if after.created_at else None,
+                reply_to_id=reply_to_id,
+                created_at=created_ts,
+                original_content=original_content,
             )
+            if snap and snap.get("edit_log_message_id") and snap.get("edit_log_channel_id"):
+                await self.bot.db.set_snapshot_edit_log(
+                    message_id,
+                    int(snap["edit_log_channel_id"]),
+                    int(snap["edit_log_message_id"]),
+                    new_edit_count,
+                )
         except Exception as exc:
-            logger.debug("Failed to update message snapshot %s: %s", after.id, exc)
+            logger.debug("Failed to update message snapshot %s: %s", message_id, exc)
 
         if pin_changed:
-            ev = "message_pin" if after.pinned else "message_unpin"
+            ev = "message_pin" if after_pinned else "message_unpin"
             await self.bot.audit_service.record_and_dispatch(
-                guild=before.guild,
+                guild=guild,
                 category="messages",
                 event_type=ev,
-                title=f"Message {'Pinned' if after.pinned else 'Unpinned'}",
-                actor_id=after.author.id,
-                channel_id=after.channel.id,
-                message_id=after.id,
-                after_state=(after.content or "*[No text]*")[:1000],
-                dedup_key=f"{ev}:{after.id}:{after.pinned}",
+                title=f"Message {'Pinned' if after_pinned else 'Unpinned'}",
+                actor_id=author_id,
+                channel_id=channel_id,
+                message_id=message_id,
+                after_state=(after_content or "*[No text]*")[:1000],
+                dedup_key=f"{ev}:{message_id}:{after_pinned}",
             )
             if not (content_changed or att_changed or embed_changed or flags_changed):
                 return
 
         changes: list[str] = []
         if content_changed:
-            changes.append("Text content modified")
+            changes.extend(self._describe_text_diff(prev_content, after_content))
         if att_changed:
             added_a = [fn for fn, _ in after_atts if (fn, _) not in before_atts]
             removed_a = [fn for fn, _ in before_atts if (fn, _) not in after_atts]
@@ -178,7 +227,9 @@ class AuditCog(commands.Cog, name="Audit Logging"):
             if removed_a:
                 changes.append(f"Attachments removed: {', '.join(removed_a)}")
         if embed_changed:
-            changes.append(f"Embeds: {before_embeds} -> {after_embeds}")
+            changes.append(f"Embeds: {before_embeds} → {after_embeds}")
+        before_links = set(URL_PATTERN.findall(prev_content))
+        after_links = set(URL_PATTERN.findall(after_content))
         added_links = after_links - before_links
         removed_links = before_links - after_links
         if added_links:
@@ -186,27 +237,97 @@ class AuditCog(commands.Cog, name="Audit Logging"):
         if removed_links:
             changes.append(f"Links removed: {', '.join(sorted(removed_links)[:3])}")
         if flags_changed:
-            changes.append(f"Flags: {before_flags} -> {after_flags}")
+            changes.append(f"Flags: {before_flags} → {after_flags}")
 
-        edit_ts = (after.edited_at or datetime.now(timezone.utc)).isoformat()
         await self.bot.audit_service.record_and_dispatch(
-            guild=before.guild,
+            guild=guild,
             category="messages",
             event_type="message_edit",
             title="Message Edited",
-            actor_id=before.author.id,
-            channel_id=before.channel.id,
-            message_id=before.id,
-            before_state=before.content or "*[Unavailable / Empty]*",
-            after_state=after.content or "*[Empty]*",
+            actor_id=author_id,
+            channel_id=channel_id,
+            message_id=message_id,
+            before_state=original_content or "*[Unavailable / Empty]*",
+            after_state=after_content or "*[Empty]*",
             evidence_metadata={
                 "CHANGES": "; ".join(changes) or "Metadata updated",
-                "AUTHOR": f"{before.author} ({before.author.id})",
-                "CHANNEL": f"#{getattr(before.channel, 'name', before.channel.id)}",
-                "MESSAGE ID": f"`{before.id}`",
+                "AUTHOR": f"{author_label} ({author_id})" if author_id else author_label,
+                "CHANNEL": f"#{channel_name}",
+                "MESSAGE ID": f"`{message_id}`",
+                "EDITS": str(new_edit_count) if new_edit_count > 1 else None,
                 "TIME": edit_ts,
             },
-            dedup_key=f"edit:{before.id}:{edit_ts}",
+            dedup_key=f"edit:{message_id}:{edit_ts}",
+        )
+
+    @commands.Cog.listener()
+    async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
+        if before.guild is None or before.author.bot:
+            return
+        edit_ts = (after.edited_at or datetime.now(timezone.utc)).isoformat()
+        await self._process_message_edit(
+            guild=before.guild,
+            channel_id=before.channel.id,
+            channel_name=str(getattr(before.channel, "name", before.channel.id)),
+            message_id=before.id,
+            author_id=before.author.id,
+            author_label=str(before.author),
+            before_content=before.content or "",
+            after_content=after.content or "",
+            before_atts=[(a.filename, a.url) for a in getattr(before, "attachments", [])],
+            after_atts=[(a.filename, a.url) for a in getattr(after, "attachments", [])],
+            before_embeds=len(getattr(before, "embeds", [])),
+            after_embeds=len(getattr(after, "embeds", [])),
+            before_flags=getattr(getattr(before, "flags", None), "value", 0),
+            after_flags=getattr(getattr(after, "flags", None), "value", 0),
+            before_pinned=before.pinned,
+            after_pinned=after.pinned,
+            edit_ts=edit_ts,
+            reply_to_id=(
+                after.reference.message_id
+                if getattr(after, "reference", None) and after.reference.message_id
+                else None
+            ),
+            created_ts=after.created_at.isoformat() if after.created_at else None,
+        )
+
+    @commands.Cog.listener()
+    async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
+        if payload.guild_id is None or payload.cached_message is not None:
+            return
+        guild = self.bot.get_guild(payload.guild_id)
+        if guild is None:
+            return
+        data = payload.data or {}
+        author_data = data.get("author") or {}
+        if author_data.get("bot"):
+            return
+        if "content" not in data and "embeds" not in data and "attachments" not in data:
+            return
+        ch = guild.get_channel(payload.channel_id)
+        ch_name = getattr(ch, "name", str(payload.channel_id))
+        author_id = int(author_data["id"]) if author_data.get("id") else None
+        author_label = author_data.get("username") or "Unknown"
+        after_atts = [(a.get("filename", "?"), a.get("url", "")) for a in data.get("attachments") or []]
+        edit_ts = data.get("edited_timestamp") or datetime.now(timezone.utc).isoformat()
+        await self._process_message_edit(
+            guild=guild,
+            channel_id=payload.channel_id,
+            channel_name=ch_name,
+            message_id=payload.message_id,
+            author_id=author_id,
+            author_label=author_label,
+            before_content=None,
+            after_content=data.get("content") or "",
+            before_atts=[],
+            after_atts=after_atts,
+            before_embeds=0,
+            after_embeds=len(data.get("embeds") or []),
+            before_flags=0,
+            after_flags=int(data.get("flags") or 0),
+            before_pinned=None,
+            after_pinned=data.get("pinned"),
+            edit_ts=edit_ts,
         )
 
     @commands.Cog.listener()

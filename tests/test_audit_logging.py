@@ -381,3 +381,130 @@ async def test_all_12_server_logging_scenarios_deliver_to_central_channel(tmp_pa
         await modlogs_cog.test_channel.callback(modlogs_cog, _ix(leader))
     finally:
         await bot.close()
+
+
+@pytest.mark.asyncio
+async def test_only_message_edits_logged_and_multiple_edits_update_existing_embed(tmp_path: Path) -> None:
+    cfg = BotConfig(
+        discord_token="dummy",
+        dev_guild_id=None,
+        database_path=tmp_path / "edit_only.db",
+        log_level=20,
+        log_file=tmp_path / "edit_only.log",
+        default_role_ids={},
+    )
+    bot = ModerationBot(cfg)
+    await bot.db.connect()
+    for ext in COGS:
+        await bot.load_extension(ext)
+
+    audit_cog = bot.get_cog("Audit Logging")
+    assert audit_cog is not None
+
+    existing_log_msg = MagicMock(spec=discord.Message)
+    existing_log_msg.id = 888900
+    existing_log_msg.edit = AsyncMock()
+
+    server_logs_ch = MagicMock(spec=discord.TextChannel)
+    server_logs_ch.id = 9001
+    server_logs_ch.name = "server-logs"
+    server_logs_ch.send = AsyncMock(return_value=existing_log_msg)
+    server_logs_ch.fetch_message = AsyncMock(return_value=existing_log_msg)
+
+    general_ch = MagicMock(spec=discord.TextChannel)
+    general_ch.id = 9002
+    general_ch.name = "general"
+
+    guild = MagicMock(spec=discord.Guild)
+    guild.id = 555002
+    guild.name = "Edit Only Guild"
+    guild.me = MagicMock(spec=discord.Member)
+    guild.me.guild_permissions = discord.Permissions(view_audit_log=False)
+    guild.get_channel = MagicMock(
+        side_effect=lambda cid: server_logs_ch if cid == 9001 else general_ch
+    )
+    bot.get_guild = MagicMock(return_value=guild)
+
+    author = MagicMock(spec=discord.Member)
+    author.id = 42
+    author.bot = False
+    author.__str__ = lambda self: "TestAuthor"
+
+    try:
+        await bot.db.update_guild_config(guild.id, mod_log_channel_id=server_logs_ch.id)
+
+        # 1 & 2. Send two normal messages -> NO LOG
+        for mid, txt in ((1001, "hello world"), (1002, "second normal message")):
+            m = MagicMock(spec=discord.Message)
+            m.id = mid
+            m.guild = guild
+            m.channel = general_ch
+            m.author = author
+            m.content = txt
+            m.attachments = []
+            m.embeds = []
+            m.reference = None
+            m.created_at = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
+            await audit_cog.on_message(m)
+
+        await bot.audit_service.process_delivery_queue(max_batch=20)
+        server_logs_ch.send.assert_not_awaited()
+        assert await bot.db.query_activity_logs(guild.id, event_type="message_sent") == []
+
+        # 3. Edit the first message -> ONE edit log
+        b1 = MagicMock(spec=discord.Message)
+        b1.id = 1001
+        b1.guild = guild
+        b1.channel = general_ch
+        b1.author = author
+        b1.content = "hello world"
+        b1.attachments = []
+        b1.embeds = []
+        b1.pinned = False
+        b1.flags = SimpleNamespace(value=0)
+
+        a1 = MagicMock(spec=discord.Message)
+        a1.id = 1001
+        a1.guild = guild
+        a1.channel = general_ch
+        a1.author = author
+        a1.content = "hello brave world"
+        a1.attachments = []
+        a1.embeds = []
+        a1.reference = None
+        a1.pinned = False
+        a1.flags = SimpleNamespace(value=0)
+        a1.created_at = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
+        a1.edited_at = datetime(2026, 12, 21, 10, 1, tzinfo=timezone.utc)
+
+        await audit_cog.on_message_edit(b1, a1)
+        await bot.audit_service.process_delivery_queue(max_batch=20)
+        assert server_logs_ch.send.await_count == 1
+        existing_log_msg.edit.assert_not_awaited()
+
+        # 4. Edit it again -> updates the EXISTING log embed via Message.edit()
+        a2 = MagicMock(spec=discord.Message)
+        a2.id = 1001
+        a2.guild = guild
+        a2.channel = general_ch
+        a2.author = author
+        a2.content = "hello updated universe"
+        a2.attachments = []
+        a2.embeds = []
+        a2.reference = None
+        a2.pinned = False
+        a2.flags = SimpleNamespace(value=0)
+        a2.created_at = a1.created_at
+        a2.edited_at = datetime(2026, 12, 21, 10, 2, tzinfo=timezone.utc)
+
+        await audit_cog.on_message_edit(a1, a2)
+        await bot.audit_service.process_delivery_queue(max_batch=20)
+        assert server_logs_ch.send.await_count == 1
+        existing_log_msg.edit.assert_awaited_once()
+        updated_embed = existing_log_msg.edit.call_args.kwargs["embed"]
+        fields = {f.name: f.value for f in updated_embed.fields}
+        assert fields["BEFORE"] == "hello world"
+        assert fields["AFTER"] == "hello updated universe"
+        assert "Text replaced" in fields["Details"]
+    finally:
+        await bot.close()
