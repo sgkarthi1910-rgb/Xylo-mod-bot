@@ -20,6 +20,71 @@ class AppealsCog(commands.Cog, name="Appeals & Review"):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
 
+    async def _resolve_appeal(
+        self, guild: discord.Guild, query: object
+    ) -> Optional[dict]:
+        """Resolve an appeal by number (#12 / 12) or by member name/mention/ID."""
+        raw = str(query).strip()
+        cleaned = raw.lstrip("#").strip()
+        if cleaned.isdigit():
+            by_id = await self.bot.db.get_appeal(guild.id, int(cleaned))
+            if by_id is not None:
+                return by_id
+
+        # Check mention (<@123> / <@!123>) or raw user ID
+        mention_id = raw.strip("<@!>").strip()
+        target_user_ids: list[int] = []
+        if mention_id.isdigit():
+            target_user_ids.append(int(mention_id))
+        else:
+            q_lower = raw.lower()
+            for m in getattr(guild, "members", ()):
+                names = (
+                    getattr(m, "name", ""),
+                    getattr(m, "display_name", ""),
+                    getattr(m, "global_name", "") or "",
+                )
+                if any(q_lower in n.lower() for n in names if n):
+                    target_user_ids.append(m.id)
+
+        if not target_user_ids:
+            return None
+
+        pending = await self.bot.db.get_appeals(guild.id, status="pending", limit=50)
+        for row in pending:
+            if int(row["user_id"]) in target_user_ids:
+                return row
+        all_appeals = await self.bot.db.get_appeals(guild.id, limit=50)
+        for row in all_appeals:
+            if int(row["user_id"]) in target_user_ids:
+                return row
+        return None
+
+    async def _appeal_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        if interaction.guild is None:
+            return []
+        pending = await self.bot.db.get_appeals(interaction.guild.id, status="pending", limit=25)
+        q = current.strip().lower()
+        choices: list[app_commands.Choice[str]] = []
+        for row in pending:
+            aid = int(row["appeal_id"])
+            uid = int(row["user_id"])
+            member = interaction.guild.get_member(uid)
+            member_name = (
+                member.display_name if member is not None else f"User {uid}"
+            )
+            reason_preview = str(row.get("reason") or "").replace("\n", " ")
+            label = f"#{aid} — {member_name}: {reason_preview}"
+            if len(label) > 100:
+                label = label[:97] + "..."
+            if not q or q in label.lower():
+                choices.append(app_commands.Choice(name=label, value=str(aid)))
+            if len(choices) >= 25:
+                break
+        return choices
+
     @app_commands.command(name="appeal", description="Submit an appeal for a warning or moderation case.")
     @app_commands.describe(reason="Explanation for your appeal", case_id="Optional Case ID you are appealing")
     @app_commands.checks.cooldown(1, 30.0)
@@ -35,6 +100,8 @@ class AppealsCog(commands.Cog, name="Appeals & Review"):
                 ephemeral=True,
             )
             return
+
+        await interaction.response.defer(ephemeral=True)
 
         clean_reason = sanitize_reason(reason)
         appeal = await self.bot.db.create_appeal(
@@ -54,7 +121,7 @@ class AppealsCog(commands.Cog, name="Appeals & Review"):
             interaction.guild, "security_alert_channel_id", alert
         )
 
-        await interaction.response.send_message(
+        await interaction.followup.send(
             embed=success_embed(
                 "Appeal Submitted",
                 f"Your appeal **#{appeal['appeal_id']}** has been submitted for staff review.",
@@ -64,24 +131,28 @@ class AppealsCog(commands.Cog, name="Appeals & Review"):
 
     @app_commands.command(name="review", description="Approve an appeal and optionally clear the referenced case/warning.")
     @app_commands.default_permissions(moderate_members=True)
-    @app_commands.describe(appeal_id="Appeal ID to approve", note="Staff review note")
+    @app_commands.describe(
+        appeal="Select a pending appeal, or enter an appeal number or member name",
+        note="Staff review note",
+    )
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.MODERATOR)
     async def review(
         self,
         interaction: discord.Interaction,
-        appeal_id: int,
+        appeal: str,
         note: Optional[str] = None,
     ) -> None:
         assert interaction.guild is not None and isinstance(interaction.user, discord.Member)
         await interaction.response.defer()
-        existing = await self.bot.db.get_appeal(interaction.guild.id, appeal_id)
+        existing = await self._resolve_appeal(interaction.guild, appeal)
         if existing is None:
             await interaction.followup.send(
-                embed=error_embed("Not Found", f"Appeal `#{appeal_id}` does not exist."),
+                embed=error_embed("Not Found", f"No matching appeal found for `{appeal}`."),
                 ephemeral=True,
             )
             return
+        appeal_id = int(existing["appeal_id"])
         if existing["status"] != "pending":
             await interaction.followup.send(
                 embed=warning_embed("Already Handled", f"Appeal `#{appeal_id}` is already `{existing['status']}`."),
@@ -120,26 +191,36 @@ class AppealsCog(commands.Cog, name="Appeals & Review"):
             )
         )
 
+    @review.autocomplete("appeal")
+    async def review_appeal_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        return await self._appeal_autocomplete(interaction, current)
+
     @app_commands.command(name="dismiss", description="Dismiss/deny a pending moderation appeal.")
     @app_commands.default_permissions(moderate_members=True)
-    @app_commands.describe(appeal_id="Appeal ID to dismiss", note="Reason for dismissal")
+    @app_commands.describe(
+        appeal="Select a pending appeal, or enter an appeal number or member name",
+        note="Reason for dismissal",
+    )
     @app_commands.checks.cooldown(1, 3.0)
     @require_staff_level(StaffLevel.MODERATOR)
     async def dismiss(
         self,
         interaction: discord.Interaction,
-        appeal_id: int,
+        appeal: str,
         note: Optional[str] = None,
     ) -> None:
         assert interaction.guild is not None and isinstance(interaction.user, discord.Member)
         await interaction.response.defer()
-        existing = await self.bot.db.get_appeal(interaction.guild.id, appeal_id)
+        existing = await self._resolve_appeal(interaction.guild, appeal)
         if existing is None:
             await interaction.followup.send(
-                embed=error_embed("Not Found", f"Appeal `#{appeal_id}` does not exist."),
+                embed=error_embed("Not Found", f"No matching appeal found for `{appeal}`."),
                 ephemeral=True,
             )
             return
+        appeal_id = int(existing["appeal_id"])
         if existing["status"] != "pending":
             await interaction.followup.send(
                 embed=warning_embed("Already Handled", f"Appeal `#{appeal_id}` is already `{existing['status']}`."),
@@ -167,6 +248,12 @@ class AppealsCog(commands.Cog, name="Appeals & Review"):
                 f"Appeal by <@{target_id}> dismissed.\n**Note:** {clean_note}",
             )
         )
+
+    @dismiss.autocomplete("appeal")
+    async def dismiss_appeal_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        return await self._appeal_autocomplete(interaction, current)
 
 
 async def setup(bot: commands.Bot) -> None:

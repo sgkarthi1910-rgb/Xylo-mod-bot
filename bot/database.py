@@ -548,6 +548,19 @@ class Database:
             (guild_id, appeal_id),
         )
 
+    async def get_appeals(
+        self, guild_id: int, status: Optional[str] = None, limit: int = 25
+    ) -> list[dict[str, Any]]:
+        if status:
+            return await self.fetchall(
+                "SELECT * FROM appeals WHERE guild_id = ? AND status = ? ORDER BY appeal_id DESC LIMIT ?",
+                (guild_id, status, limit),
+            )
+        return await self.fetchall(
+            "SELECT * FROM appeals WHERE guild_id = ? ORDER BY appeal_id DESC LIMIT ?",
+            (guild_id, limit),
+        )
+
     async def update_appeal(
         self, guild_id: int, appeal_id: int, status: str, reviewed_by: int, review_note: str
     ) -> Optional[dict[str, Any]]:

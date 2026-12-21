@@ -153,7 +153,8 @@ async def test_slash_commands_execute_cleanly(tmp_path: Path) -> None:
         # 3. Appeals
         ix = _make_mock_interaction(guild, target_member, channel)
         await appeals_cog.appeal.callback(appeals_cog, ix, "Mistake", 1)
-        ix.response.send_message.assert_awaited()
+        ix.response.defer.assert_awaited_once_with(ephemeral=True)
+        ix.followup.send.assert_awaited()
 
         ix = _make_mock_interaction(guild, owner_member, channel)
         await appeals_cog.review.callback(appeals_cog, ix, 1, "Approved")
