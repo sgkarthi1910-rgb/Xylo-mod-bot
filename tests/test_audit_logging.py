@@ -373,8 +373,8 @@ async def test_all_12_server_logging_scenarios_deliver_to_central_channel(tmp_pa
 
         # Flush delivery queue and verify embeds delivered to #server-logs
         delivered = await bot.audit_service.process_delivery_queue(max_batch=50)
-        assert delivered >= 11
-        assert server_logs_ch.send.await_count >= 12
+        assert delivered >= 10
+        assert server_logs_ch.send.await_count >= 11
 
         # Verify /modlogs status and /modlogs test
         await modlogs_cog.status.callback(modlogs_cog, _ix(leader))

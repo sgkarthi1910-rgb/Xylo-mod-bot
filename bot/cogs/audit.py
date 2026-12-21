@@ -128,6 +128,7 @@ class AuditCog(commands.Cog, name="Audit Logging"):
                 "TIME": message.created_at.isoformat() if message.created_at else None,
             },
             dedup_key=f"msg_sent:{message.id}",
+            dispatch_to_discord=False,
         )
 
     @commands.Cog.listener()
