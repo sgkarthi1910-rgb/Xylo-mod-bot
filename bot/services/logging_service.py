@@ -205,13 +205,27 @@ class LoggingService:
         try:
             await target.send(embed=embed)
             return True
-        except (discord.Forbidden, discord.HTTPException) as exc:
+        except discord.HTTPException as exc:
             logger.warning(
-                "Could not DM user %s (%s) for %s in guild %s: %s",
+                "Could not DM embed to user %s (%s) for %s in guild %s: %s",
                 target,
                 target.id,
                 action,
                 guild.id,
                 exc,
             )
-            return False
+            try:
+                await target.send(
+                    f"⚠️ **Moderation Notice — {guild.name}**\n"
+                    f"**Action:** {action.replace('_', ' ').title()}\n"
+                    f"**Reason:** {reason[:1500]}"
+                )
+                return True
+            except discord.HTTPException as exc2:
+                logger.warning(
+                    "Plain-text DM also failed for user %s (%s): %s",
+                    target,
+                    target.id,
+                    exc2,
+                )
+                return False

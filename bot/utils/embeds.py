@@ -110,7 +110,7 @@ def dm_punishment_embed(
         color=COLOR_WARNING,
         timestamp=datetime.now(timezone.utc),
     )
-    embed.add_field(name="Reason", value=reason, inline=False)
+    embed.add_field(name="Reason", value=(reason or "No reason provided.")[:1024], inline=False)
     embed.add_field(name="Moderator", value=moderator_name, inline=True)
     if duration_seconds is not None:
         embed.add_field(name="Duration", value=format_duration(duration_seconds), inline=True)
