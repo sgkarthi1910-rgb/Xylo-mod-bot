@@ -3,11 +3,35 @@
 from __future__ import annotations
 
 import asyncio
+import glob
 import importlib.util
 import sys
 from pathlib import Path
 
-BOT_DIR = Path(__file__).resolve().parent / "bot"
+ROOT_DIR = Path(__file__).resolve().parent
+BOT_DIR = ROOT_DIR / "bot"
+
+
+def _ensure_site_packages() -> None:
+    """Include local .venv or user site-packages when panels launch system python."""
+    try:
+        import discord  # noqa: F401
+        return
+    except ImportError:
+        pass
+
+    candidates = [
+        str(p)
+        for base in (ROOT_DIR, ROOT_DIR.parent, Path.home() / ".local")
+        for p in glob.glob(str(base / ".venv" / "lib" / "python*" / "site-packages"))
+        + glob.glob(str(base / "lib" / "python*" / "site-packages"))
+    ]
+    for site_dir in candidates:
+        if site_dir not in sys.path:
+            sys.path.insert(0, site_dir)
+
+
+_ensure_site_packages()
 if str(BOT_DIR) not in sys.path:
     sys.path.insert(0, str(BOT_DIR))
 

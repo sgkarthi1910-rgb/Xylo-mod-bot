@@ -3,16 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+import glob
 import logging
 import sys
 from pathlib import Path
+
+# Ensure bot/ directory is on sys.path when invoked from project root or bot/
+BOT_DIR = Path(__file__).resolve().parent
+ROOT_DIR = BOT_DIR.parent
+
+try:
+    import discord  # noqa: F401
+except ImportError:
+    for base in (ROOT_DIR, ROOT_DIR.parent, BOT_DIR, Path.home() / ".local"):
+        for site_dir in glob.glob(str(base / ".venv" / "lib" / "python*" / "site-packages")) + glob.glob(
+            str(base / "lib" / "python*" / "site-packages")
+        ):
+            if site_dir not in sys.path:
+                sys.path.insert(0, site_dir)
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-# Ensure bot/ directory is on sys.path when invoked from project root or bot/
-BOT_DIR = Path(__file__).resolve().parent
 if str(BOT_DIR) not in sys.path:
     sys.path.insert(0, str(BOT_DIR))
 
